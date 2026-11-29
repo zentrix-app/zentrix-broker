@@ -1,0 +1,222 @@
+package database
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/logger"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/messaging"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/telemetry"
+)
+
+// DefaultOutboxMaxBackoff caps the delay between retries of one failing message.
+const DefaultOutboxMaxBackoff = 5 * time.Minute
+
+// OutboxWorker coordinates publishing outbox rows to a message broker and updating Prometheus metrics.
+type OutboxWorker struct {
+	service   string
+	repo      OutboxRepository
+	publisher messaging.Publisher
+	metrics   *telemetry.Metrics
+	logger    logger.Logger
+	interval  time.Duration
+	batchSize int
+
+	// Failed messages stay PENDING forever (schema.md 13d); backoff spaces out their retries.
+	backoffBase time.Duration
+	backoffMax  time.Duration
+	now         func() time.Time
+	backoffMu   sync.Mutex
+	retryAt     map[uuid.UUID]time.Time
+
+	started  atomic.Bool
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+}
+
+// NewOutboxWorker creates an OutboxWorker.
+func NewOutboxWorker(
+	service string,
+	repo OutboxRepository,
+	publisher messaging.Publisher,
+	metrics *telemetry.Metrics,
+	log logger.Logger,
+	interval time.Duration,
+) *OutboxWorker {
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	return &OutboxWorker{
+		service:   service,
+		repo:      repo,
+		publisher: publisher,
+		metrics:   metrics,
+		logger:    log,
+		interval:  interval,
+		batchSize: 50,
+
+		backoffBase: interval,
+		backoffMax:  DefaultOutboxMaxBackoff,
+		now:         time.Now,
+		retryAt:     make(map[uuid.UUID]time.Time),
+
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
+	}
+}
+
+// WithBatchSize configures the maximum number of pending messages claimed per cycle.
+func (w *OutboxWorker) WithBatchSize(batchSize int) *OutboxWorker {
+	if batchSize > 0 {
+		w.batchSize = batchSize
+	}
+	return w
+}
+
+// WithBackoff configures the per-message retry delay (doubling from base up to max).
+func (w *OutboxWorker) WithBackoff(base, max time.Duration) *OutboxWorker {
+	if base > 0 {
+		w.backoffBase = base
+	}
+	if max > 0 {
+		w.backoffMax = max
+	}
+	return w
+}
+
+// Start launches the worker in a background goroutine.
+func (w *OutboxWorker) Start(ctx context.Context) {
+	if !w.started.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer close(w.doneCh)
+		ticker := time.NewTicker(w.interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.stopCh:
+				return
+			case <-ticker.C:
+				w.ProcessOnce(ctx)
+			}
+		}
+	}()
+}
+
+// Stop signals the worker loop to stop and waits for the in-flight batch.
+// It is safe to call more than once, and before Start.
+func (w *OutboxWorker) Stop() {
+	w.stopOnce.Do(func() { close(w.stopCh) })
+	if w.started.Load() {
+		<-w.doneCh
+	}
+}
+
+// ProcessOnce processes a single batch and updates metrics.
+func (w *OutboxWorker) ProcessOnce(ctx context.Context) {
+	if w.publisher == nil {
+		// Without a publisher, leave rows PENDING rather than marking them
+		// published and losing them.
+		return
+	}
+
+	res, err := w.repo.PublishPending(ctx, w.service, w.batchSize, w.publishWithBackoff)
+	w.pruneBackoff()
+	if err != nil {
+		if w.logger != nil {
+			w.logger.Error("outbox worker batch failed", logger.Error(err), logger.String("service", w.service))
+		}
+	} else if res.Failed > 0 && w.logger != nil {
+		w.logger.Warn("outbox worker could not publish some messages",
+			logger.String("service", w.service),
+			logger.Int("failed", res.Failed),
+			logger.Int("deferred", res.Deferred),
+		)
+	}
+
+	// Update Prometheus gauges for production alerts:
+	// - outbox_pending_messages{service="..."}
+	// - outbox_oldest_pending_age_seconds{service="..."}
+	if w.metrics != nil {
+		pendingCount, oldestAge, statsErr := w.repo.GetOutboxStats(ctx, w.service)
+		if statsErr == nil {
+			w.metrics.SetRawGauge(
+				fmt.Sprintf("outbox_pending_messages{service=%q}", w.service),
+				"Number of unpublished messages in the outbox table",
+				pendingCount,
+			)
+			w.metrics.SetRawGauge(
+				fmt.Sprintf("outbox_oldest_pending_age_seconds{service=%q}", w.service),
+				"Age in seconds of the oldest pending message in the outbox table",
+				oldestAge,
+			)
+		}
+	}
+}
+
+// publishWithBackoff defers a message still inside its retry delay.
+func (w *OutboxWorker) publishWithBackoff(ctx context.Context, msg *OutboxMessage) error {
+	now := w.now()
+	w.backoffMu.Lock()
+	next, waiting := w.retryAt[msg.ID]
+	w.backoffMu.Unlock()
+	if waiting && now.Before(next) {
+		return ErrPublishDeferred
+	}
+
+	err := w.publisher.Publish(ctx, msg.Topic, msg.Key, msg.Payload)
+
+	w.backoffMu.Lock()
+	defer w.backoffMu.Unlock()
+	if err == nil {
+		delete(w.retryAt, msg.ID)
+		return nil
+	}
+	delay := w.backoffDelay(msg.RetryCount + 1)
+	w.retryAt[msg.ID] = now.Add(delay)
+	if w.logger != nil {
+		w.logger.Error("outbox message publish failed, will retry",
+			logger.String("service", w.service),
+			logger.String("message_id", msg.ID.String()),
+			logger.String("topic", msg.Topic),
+			logger.String("key", msg.Key),
+			logger.Int("attempt", msg.RetryCount+1),
+			logger.String("retry_in", delay.String()),
+			logger.Error(err),
+		)
+	}
+	return err
+}
+
+// backoffDelay returns base*2^(attempt-1), capped at backoffMax.
+func (w *OutboxWorker) backoffDelay(attempt int) time.Duration {
+	delay := w.backoffBase
+	for i := 1; i < attempt && delay < w.backoffMax; i++ {
+		delay *= 2
+	}
+	if delay > w.backoffMax {
+		delay = w.backoffMax
+	}
+	return delay
+}
+
+// pruneBackoff drops entries for messages no longer being retried here (e.g. published by another replica).
+func (w *OutboxWorker) pruneBackoff() {
+	cutoff := w.now().Add(-w.backoffMax)
+	w.backoffMu.Lock()
+	defer w.backoffMu.Unlock()
+	for id, next := range w.retryAt {
+		if next.Before(cutoff) {
+			delete(w.retryAt, id)
+		}
+	}
+}

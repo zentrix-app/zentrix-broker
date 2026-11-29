@@ -1,0 +1,16 @@
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+.env
+.env.*
+!.env.example
+.sim.env
+.sim-seed.sql
+.idea/
+.vscode/
+*.swp
