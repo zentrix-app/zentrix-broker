@@ -11,6 +11,10 @@ bin/
 !.env.example
 .sim.env
 .sim-seed.sql
+.sim-state.json
+ui/node_modules/
+ui/dist/
+*.tsbuildinfo
 .idea/
 .vscode/
 *.swp

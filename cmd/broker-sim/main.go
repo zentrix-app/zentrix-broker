@@ -91,7 +91,21 @@ func serve() error {
 	mux := http.NewServeMux()
 	idp.Register(mux)
 	broker.Register(mux)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	RegisterWebUI(mux)
+
+	// Local CORS handler for development & Vite dev server
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Zentrix-Timestamp, X-Zentrix-Signature")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
 		log.Printf("broker-sim on http://%s (issuer %s, webhooks -> %s)", addr, issuer, broker.webhookURL)
