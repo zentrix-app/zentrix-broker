@@ -59,7 +59,7 @@ func LoadConfig() *Config {
 	var config Config
 	configPath := getEnv("CONFIG_PATH", "configs/config.yaml")
 
-	data, err := tryReadFile(configPath, "../"+configPath, "../../"+configPath, "services/broker-svc/"+configPath)
+	data, err := tryReadFile(configPath, "backend/"+configPath, "../"+configPath, "../../"+configPath, "services/broker-svc/"+configPath)
 	if err != nil {
 		log.Printf("Notice: broker-svc config file not loaded: %v, falling back to environment variables", err)
 	} else if len(data) > 0 {

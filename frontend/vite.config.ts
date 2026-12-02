@@ -19,7 +19,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../cmd/broker-sim/web/dist',
+    outDir: 'dist',
     emptyOutDir: true,
   },
 });

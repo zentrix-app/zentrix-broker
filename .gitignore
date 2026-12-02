@@ -12,8 +12,10 @@ bin/
 .sim.env
 .sim-seed.sql
 .sim-state.json
-ui/node_modules/
-ui/dist/
+*.pem
+node_modules/
+dist/
+.wrangler/
 *.tsbuildinfo
 .idea/
 .vscode/

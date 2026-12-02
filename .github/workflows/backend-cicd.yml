@@ -1,0 +1,131 @@
+name: Backend CI/CD (Build, Test & SSH Deploy)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-cicd.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-cicd.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: backend-cicd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Lint, Test & Build Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -race ./...
+
+      - name: Build Linux binaries
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o bin/broker-svc ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o bin/broker-sim ./cmd/broker-sim
+
+      - name: Upload backend build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-release
+          path: |
+            backend/bin/broker-svc
+            backend/bin/broker-sim
+            backend/configs/
+          retention-days: 5
+
+  deploy:
+    name: Deploy Backend to VPS via SSH
+    needs: ci
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download backend release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-release
+          path: release
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || vars.VPS_SSH_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$VPS_SSH_PORT" -H "$VPS_SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload binaries and configs to VPS
+        env:
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || vars.VPS_SSH_PORT || '22' }}
+          VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH || vars.VPS_DEPLOY_PATH || '/opt/zentrix-broker/backend' }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$VPS_SSH_PORT" "$VPS_SSH_USER@$VPS_SSH_HOST" \
+            "mkdir -p '$VPS_DEPLOY_PATH/bin/.staging' '$VPS_DEPLOY_PATH/configs'"
+
+          rsync -avz -e "ssh -i ~/.ssh/id_deploy -p $VPS_SSH_PORT" \
+            release/bin/broker-svc release/bin/broker-sim \
+            "$VPS_SSH_USER@$VPS_SSH_HOST:$VPS_DEPLOY_PATH/bin/.staging/"
+
+          rsync -avz -e "ssh -i ~/.ssh/id_deploy -p $VPS_SSH_PORT" \
+            --exclude='*.pem' \
+            release/configs/ \
+            "$VPS_SSH_USER@$VPS_SSH_HOST:$VPS_DEPLOY_PATH/configs/"
+
+      - name: Swap binaries and restart service on VPS
+        env:
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || vars.VPS_SSH_PORT || '22' }}
+          VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH || vars.VPS_DEPLOY_PATH || '/opt/zentrix-broker/backend' }}
+          VPS_SERVICE_NAME: ${{ secrets.VPS_SERVICE_NAME || vars.VPS_SERVICE_NAME || 'zentrix-broker' }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$VPS_SSH_PORT" "$VPS_SSH_USER@$VPS_SSH_HOST" \
+            bash -s -- "$VPS_DEPLOY_PATH" "$VPS_SERVICE_NAME" <<'EOF'
+          set -euo pipefail
+          DEPLOY_PATH="$1"
+          SERVICE_NAME="$2"
+
+          chmod +x "$DEPLOY_PATH/bin/.staging/broker-svc" "$DEPLOY_PATH/bin/.staging/broker-sim"
+          mv -f "$DEPLOY_PATH/bin/.staging/broker-svc" "$DEPLOY_PATH/bin/broker-svc"
+          mv -f "$DEPLOY_PATH/bin/.staging/broker-sim" "$DEPLOY_PATH/bin/broker-sim"
+          rmdir "$DEPLOY_PATH/bin/.staging" 2>/dev/null || true
+
+          sudo systemctl restart "$SERVICE_NAME"
+          sudo systemctl is-active --quiet "$SERVICE_NAME"
+          EOF
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy ~/.ssh/known_hosts

@@ -91,7 +91,6 @@ func serve() error {
 	mux := http.NewServeMux()
 	idp.Register(mux)
 	broker.Register(mux)
-	RegisterWebUI(mux)
 
 	// Local CORS handler for development & Vite dev server
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
