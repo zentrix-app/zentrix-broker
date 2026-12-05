@@ -1,8 +1,23 @@
 {
   "name": "zentrix-broker",
+  "main": "./worker.ts",
   "compatibility_date": "2026-12-01",
+  "vars": {
+    "SIM_BACKEND_URL": "https://sim.zentrix.cash"
+  },
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/sim/*",
+      "/statements",
+      "/health",
+      "/oauth/*",
+      "/authorize",
+      "/token",
+      "/jwks",
+      "/.well-known/*"
+    ]
   }
 }

@@ -1,19 +1,6 @@
 import { SimulatorState, PushResult } from '../types';
 
-const DEFAULT_WORKERS_API_BASE = 'https://sim.zentrix.cash';
-
-function resolveApiBase(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL?.trim();
-  if (configured) {
-    return configured.replace(/\/+$/, '');
-  }
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.workers.dev')) {
-    return DEFAULT_WORKERS_API_BASE;
-  }
-  return '';
-}
-
-const API_BASE = resolveApiBase();
+const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
 
 function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
