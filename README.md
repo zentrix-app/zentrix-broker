@@ -1,6 +1,9 @@
 # Zentrix Broker Service & Simulator
 
-Standalone Broker Ingestion Microservice & Partner Simulator for the Zentrix Ecosystem.
+Zentrix Broker Ingestion Service & Partner Simulator for the Zentrix Ecosystem.
+
+- **Repository**: https://github.com/zentrix-app/zentrix-broker
+- **Live Frontend**: https://broker.zentrix.cash
 
 ## 📁 Structure
 
@@ -13,7 +16,7 @@ Standalone Broker Ingestion Microservice & Partner Simulator for the Zentrix Eco
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (HMAC SHA-256 verification), daily CSV statement puller (SFTP / S3 / HTTP), normalization for MT4 / MT5 / cTrader trades & clawbacks, and `contracts.TopicRebateEvents` publisher.
   - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Simulates broker accounts, trades, clawbacks, webhooks, daily statements (`/statements`), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`).
 - **Frontend (`frontend/`)**:
-  - Exness WebTrader SPA (`:9101` in dev mode, proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
+  - Exness WebTrader SPA (`https://broker.zentrix.cash` in production via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
 
 ## 🛠️ Quick Start
 
