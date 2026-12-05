@@ -2,6 +2,12 @@
   "name": "zentrix-broker",
   "main": "./worker.ts",
   "compatibility_date": "2026-12-01",
+  "routes": [
+    {
+      "pattern": "broker.zentrix.cash",
+      "custom_domain": true
+    }
+  ],
   "vars": {
     "SIM_BACKEND_URL": "https://sim.zentrix.cash"
   },
