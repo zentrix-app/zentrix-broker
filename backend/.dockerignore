@@ -1,0 +1,13 @@
+.git
+bin/
+*.pem
+*.test
+*.out
+.env
+.env.*
+.sim.env
+.sim-seed.sql
+.sim-state.json
+Dockerfile
+docker-compose*.yml
+Makefile

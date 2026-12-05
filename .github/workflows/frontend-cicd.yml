@@ -36,6 +36,14 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -82,9 +90,31 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-wrangler-${{ runner.os }}-${{ hashFiles('frontend/wrangler.jsonc') }}
+          restore-keys: |
+            bun-wrangler-${{ runner.os }}-
+            bun-${{ runner.os }}-
+
       - name: Deploy to Cloudflare Workers
         working-directory: frontend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: bunx wrangler deploy
+
+      - name: Smoke test live endpoints
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS https://broker.zentrix.cash/ >/dev/null && \
+               curl -fsS https://broker.zentrix.cash/sim/state | grep -q '"next_ticket"'; then
+              echo "Smoke test passed for https://broker.zentrix.cash"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Smoke test failed for https://broker.zentrix.cash"
+          exit 1
