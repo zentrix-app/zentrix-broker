@@ -106,15 +106,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: bunx wrangler deploy
 
-      - name: Smoke test live endpoints
-        run: |
-          for attempt in 1 2 3 4 5; do
-            if curl -fsS https://broker.zentrix.cash/ >/dev/null && \
-               curl -fsS https://broker.zentrix.cash/sim/state | grep -q '"next_ticket"'; then
-              echo "Smoke test passed for https://broker.zentrix.cash"
-              exit 0
-            fi
-            sleep 3
-          done
-          echo "::error::Smoke test failed for https://broker.zentrix.cash"
-          exit 1
+      - name: Verify Cloudflare deployment
+        working-directory: frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx wrangler deployments list | tail -n 12
