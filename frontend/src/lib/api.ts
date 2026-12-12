@@ -1,4 +1,4 @@
-import { SimulatorState, PushResult } from '../types';
+import { SimulatorState, PushResult, AccountView, BotConfig, BotSettings, Candle, Position, Quote, Side, SimConfig, Trade, WebhooksResponse } from '../types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
 
@@ -6,7 +6,64 @@ function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+/** Error from the simulator; code is set for refused orders (e.g. INSUFFICIENT_MARGIN). */
+export class ApiError extends Error {
+  constructor(message: string, public code?: string, public status?: number) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(apiUrl(path), init);
+  } catch {
+    throw new ApiError('broker-sim unreachable', 'NETWORK');
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(body.error || res.statusText, body.code, res.status);
+  return body as T;
+}
+
+const postJSON = <T>(path: string, data?: unknown) =>
+  request<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+
 export const api = {
+  quotes: () => request<Quote[]>('/sim/quotes'),
+
+  candles: (symbol: string, tf: string, limit = 300) =>
+    request<Candle[]>(`/sim/candles?symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}`),
+
+  accountView: (accountNumber: string) => request<AccountView>(`/sim/accounts/${encodeURIComponent(accountNumber)}`),
+
+  openPosition: (data: { account_number: string; symbol: string; side: Side; lots: string; sl?: string; tp?: string }) =>
+    postJSON<{ position: Position }>('/sim/positions', data),
+
+  closePosition: (ticket: string, dropWebhook: boolean) =>
+    postJSON<{ trade: Trade; webhook?: PushResult }>(`/sim/positions/${ticket}/close`, { drop_webhook: dropWebhook }),
+
+  setBot: (accountNumber: string, settings: BotSettings) =>
+    request<{ bot: BotConfig }>(`/sim/accounts/${encodeURIComponent(accountNumber)}/bot`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }),
+
+  webhooks: () => request<WebhooksResponse>('/sim/webhooks'),
+
+  setWebhookURL: (url: string) =>
+    request<SimConfig>('/sim/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webhook_url: url }),
+    }),
+
+  resendTrade: (ticket: string) => postJSON<{ trade: Trade; webhook: PushResult }>(`/sim/trades/${ticket}/resend`),
+
   async getState(): Promise<SimulatorState> {
     const res = await fetch(apiUrl('/sim/state'));
     if (!res.ok) throw new Error(`Failed to load state: ${res.statusText}`);
@@ -98,7 +155,7 @@ export const api = {
     return res.json();
   },
 
-  async pushAll(): Promise<{ webhook: PushResult }> {
+  async pushAll(): Promise<{ events: number; webhooks: PushResult[] }> {
     const res = await fetch(apiUrl('/sim/push-all'), { method: 'POST' });
     if (!res.ok) throw new Error('Failed to push all pending items');
     return res.json();
