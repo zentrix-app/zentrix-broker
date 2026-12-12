@@ -1,22 +1,19 @@
 import React, { useState } from 'react';
-import { Trade, Clawback, WebhookLogItem } from '../../types';
+import { Trade, Clawback } from '../../types';
+import { WebhookInspector } from './WebhookInspector';
 import { api } from '../../lib/api';
-import { Zap, AlertTriangle, FileText, Send, CheckCircle, AlertCircle } from 'lucide-react';
+import { Zap, AlertTriangle, FileText, Send } from 'lucide-react';
 
 interface ChaosPanelProps {
   closedTrades: Trade[];
   clawbacks: Clawback[];
-  webhookLogs: WebhookLogItem[];
   onRefreshState: () => void;
-  onWebhookLogged: (log: WebhookLogItem) => void;
 }
 
 export const ChaosPanel: React.FC<ChaosPanelProps> = ({
   closedTrades,
   clawbacks,
-  webhookLogs,
   onRefreshState,
-  onWebhookLogged,
 }) => {
   const [selectedTicket, setSelectedTicket] = useState<string>('');
   const [clawbackAmount, setClawbackAmount] = useState<string>('20.00');
@@ -42,19 +39,8 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
   const handlePushAll = async () => {
     setLoading(true);
     try {
-      const res = await api.pushAll();
+      await api.pushAll();
       onRefreshState();
-      if (res.webhook) {
-        onWebhookLogged({
-          id: 'wh-' + Math.random().toString(36).substring(2, 8),
-          timestamp: new Date().toLocaleTimeString(),
-          type: 'PUSH_ALL_PENDING',
-          payload: { action: 'push_all' },
-          status: res.webhook.status,
-          response: res.webhook.response,
-          error: res.webhook.error,
-        });
-      }
       alert('Đã gửi toàn bộ sự kiện tồn đọng sang Zentrix!');
     } catch (err: any) {
       alert('Lỗi push: ' + err.message);
@@ -100,6 +86,8 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#0F1218] text-[#EAECEF] space-y-6">
+      <WebhookInspector />
+
       {/* Top Section: Presets & Controls */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] flex flex-col justify-between">
@@ -261,65 +249,6 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
         </div>
       )}
 
-      {/* Bottom Section: Webhook Event Log Table */}
-      <div className="bg-[#181C24] p-6 rounded-lg border border-[#282F3D] space-y-4">
-        <div className="flex items-center justify-between border-b border-[#282F3D] pb-3">
-          <h3 className="font-bold text-base text-white">
-            Nhật Ký Gửi Webhook Sang Zentrix ({webhookLogs.length})
-          </h3>
-          <span className="text-xs text-[#848E9C]">Định dạng: HMAC-SHA256 signature</span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-[#131722] text-[#848E9C] border-b border-[#282F3D]">
-              <tr>
-                <th className="py-2.5 px-3">Thời gian</th>
-                <th className="py-2.5 px-3">Loại sự kiện</th>
-                <th className="py-2.5 px-3">Mã HTTP</th>
-                <th className="py-2.5 px-3">Phản hồi Zentrix</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#222834]">
-              {webhookLogs.map((log) => (
-                <tr key={log.id} className="hover:bg-[#1C212B] transition">
-                  <td className="py-2.5 px-3 text-[#848E9C]">{log.timestamp}</td>
-                  <td className="py-2.5 px-3">
-                    <span className="bg-[#242A36] text-white px-2 py-0.5 rounded font-semibold">
-                      {log.type}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    {log.status === 200 ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded">
-                        <CheckCircle className="w-3 h-3" /> 200 OK
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-rose-400 font-bold bg-rose-500/10 px-2 py-0.5 rounded">
-                        <AlertCircle className="w-3 h-3" /> {log.status || 'ERROR'}
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3 text-[#A0AEC0] max-w-md truncate">
-                    {log.error ? (
-                      <span className="text-rose-400">{log.error}</span>
-                    ) : (
-                      JSON.stringify(log.response)
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {webhookLogs.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="py-6 text-center text-[#848E9C] font-sans">
-                    Chưa có sự kiện Webhook nào được ghi nhận. Thử đóng một lệnh ở WebTrader hoặc tạo tài khoản mới!
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 };

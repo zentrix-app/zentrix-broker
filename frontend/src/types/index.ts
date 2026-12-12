@@ -18,6 +18,9 @@ export interface Account {
   balance?: number;
 }
 
+export type Side = 'BUY' | 'SELL';
+export type WebhookStatus = 'DELIVERED' | 'DROPPED' | 'FAILED';
+
 export interface Trade {
   ticket: string;
   account_number: string;
@@ -28,10 +31,82 @@ export interface Trade {
   rebate_amount: string;
   rebate_currency: string;
   webhook_delivered: boolean;
-  side?: 'BUY' | 'SELL';
-  open_price?: number;
-  close_price?: number;
-  floating_pnl?: number;
+  webhook_status?: WebhookStatus;
+  webhook_error?: string;
+  // Present on trades closed from the terminal.
+  side?: Side;
+  open_price?: string;
+  close_price?: string;
+  profit?: string;
+  close_reason?: 'MANUAL' | 'SL' | 'TP' | 'BOT';
+  bot?: boolean;
+}
+
+export interface Position {
+  ticket: string;
+  account_number: string;
+  symbol: string;
+  side: Side;
+  lots: string;
+  open_price: string;
+  open_time: string;
+  sl?: string;
+  tp?: string;
+  bot?: boolean;
+  close_at?: string;
+}
+
+/** User-editable auto-trade settings. */
+export interface BotSettings {
+  enabled: boolean;
+  interval_sec: number;
+  hold_sec: number;
+  min_lots: string;
+  max_lots: string;
+  symbols: string[];
+  max_open: number;
+  drop_rate: number;
+}
+
+export interface BotConfig extends BotSettings {
+  trades: number;
+  rebate: string;
+  last_error?: string;
+  started_at?: string;
+  next_open_at: string;
+}
+
+export interface PositionView extends Position {
+  current_price: string;
+  profit: string;
+}
+
+export interface AccountView {
+  account: Account;
+  balance: string;
+  equity: string;
+  margin: string;
+  free_margin: string;
+  margin_level: string | null;
+  positions: PositionView[];
+  bot: BotConfig;
+}
+
+export interface Quote {
+  symbol: string;
+  bid: string;
+  ask: string;
+  digits: number;
+  change_pct: string;
+  time: string;
+}
+
+export interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
 }
 
 export interface Clawback {
@@ -49,6 +124,8 @@ export interface SimulatorState {
   accounts: Record<string, Account>;
   trades: Trade[];
   clawbacks: Clawback[];
+  positions?: Position[];
+  balances?: Record<string, string>;
   next_ticket: number;
   next_account: number;
 }
@@ -67,4 +144,34 @@ export interface WebhookLogItem {
   status: number;
   response?: any;
   error?: string;
+}
+
+export type DeliveryOutcome = 'DELIVERED' | 'FAILED' | 'DROPPED';
+
+/** One webhook attempt from broker-sim's log. */
+export interface Delivery {
+  id: string;
+  time: string;
+  source: string;
+  url: string;
+  event_types: string[];
+  tickets?: string[];
+  outcome: DeliveryOutcome;
+  timestamp?: string;
+  signature?: string;
+  request: unknown;
+  request_raw: string;
+  status?: number;
+  response?: unknown;
+  error?: string;
+  duration_ms: number;
+}
+
+export interface SimConfig {
+  webhook_url: string;
+  default_webhook_url: string;
+}
+
+export interface WebhooksResponse extends SimConfig {
+  deliveries: Delivery[];
 }

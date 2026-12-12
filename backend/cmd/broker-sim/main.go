@@ -106,8 +106,12 @@ func serve() error {
 
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
+	runCtx, stopRun := context.WithCancel(context.Background())
+	defer stopRun()
+	go broker.Run(runCtx)
+
 	go func() {
-		log.Printf("broker-sim on http://%s (issuer %s, webhooks -> %s)", addr, issuer, broker.webhookURL)
+		log.Printf("broker-sim on http://%s (issuer %s, webhooks -> %s)", addr, issuer, broker.hookURL())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}

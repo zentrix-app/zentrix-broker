@@ -24,11 +24,54 @@ type Client struct {
 	PartnerCode   string `json:"partner_code,omitempty"`
 }
 
+// Webhook delivery outcomes of a closed trade.
+const (
+	WebhookDelivered = "DELIVERED"
+	WebhookDropped   = "DROPPED" // not sent on purpose; the daily statement makes up for it
+	WebhookFailed    = "FAILED"
+)
+
 // Trade is a closed trade plus whether its webhook was delivered, so a dropped
 // webhook can be shown to be recovered by the daily statement.
 type Trade struct {
 	brokerv1.TradeLine
-	WebhookDelivered bool `json:"webhook_delivered"`
+	WebhookDelivered bool   `json:"webhook_delivered"`
+	WebhookStatus    string `json:"webhook_status,omitempty"`
+	WebhookError     string `json:"webhook_error,omitempty"`
+	// Set for trades closed from the terminal (not for generated ones).
+	Side        string           `json:"side,omitempty"`
+	OpenPrice   *decimal.Decimal `json:"open_price,omitempty"`
+	ClosePrice  *decimal.Decimal `json:"close_price,omitempty"`
+	Profit      *decimal.Decimal `json:"profit,omitempty"`
+	CloseReason string           `json:"close_reason,omitempty"`
+	Bot         bool             `json:"bot,omitempty"`
+}
+
+// Order sides and close reasons.
+const (
+	SideBuy  = "BUY"
+	SideSell = "SELL"
+
+	CloseManual = "MANUAL"
+	CloseSL     = "SL"
+	CloseTP     = "TP"
+	CloseBot    = "BOT"
+)
+
+// Position is an open market order; its ticket becomes the trade ticket on close.
+type Position struct {
+	Ticket        string           `json:"ticket"`
+	AccountNumber string           `json:"account_number"`
+	Symbol        string           `json:"symbol"`
+	Side          string           `json:"side"`
+	Lots          decimal.Decimal  `json:"lots"`
+	OpenPrice     decimal.Decimal  `json:"open_price"`
+	OpenTime      time.Time        `json:"open_time"`
+	SL            *decimal.Decimal `json:"sl,omitempty"`
+	TP            *decimal.Decimal `json:"tp,omitempty"`
+	// Set on positions the auto-trade bot opened: it closes them at CloseAt.
+	Bot     bool       `json:"bot,omitempty"`
+	CloseAt *time.Time `json:"close_at,omitempty"`
 }
 
 // Clawback is a recall settled on the statement of StatementDate.
@@ -47,6 +90,10 @@ type State struct {
 	Accounts    map[string]*brokerv1.AccountUpsert `json:"accounts"`
 	Trades      []*Trade                           `json:"trades"`
 	Clawbacks   []*Clawback                        `json:"clawbacks"`
+	Positions   []*Position                        `json:"positions"`
+	Balances    map[string]decimal.Decimal         `json:"balances"`
+	Bots        map[string]*BotConfig              `json:"bots,omitempty"`
+	WebhookURL  string                             `json:"webhook_url,omitempty"` // set from the UI; empty uses SIM_WEBHOOK_URL
 	NextTicket  int64                              `json:"next_ticket"`
 	NextAccount int64                              `json:"next_account"`
 }
@@ -56,6 +103,7 @@ func LoadState(path string) (*State, error) {
 		path:        path,
 		Clients:     map[string]*Client{},
 		Accounts:    map[string]*brokerv1.AccountUpsert{},
+		Balances:    map[string]decimal.Decimal{},
 		NextTicket:  88800001,
 		NextAccount: 51200001,
 	}
@@ -73,6 +121,9 @@ func LoadState(path string) (*State, error) {
 		return nil, fmt.Errorf("state file %s: %w", path, err)
 	}
 	st.path = path
+	if st.Balances == nil {
+		st.Balances = map[string]decimal.Decimal{}
+	}
 	return st, nil
 }
 
@@ -143,6 +194,7 @@ func (s *State) OpenAccount(clientID, platform, currency string) (*brokerv1.Acco
 	}
 	s.NextAccount++
 	s.Accounts[acc.AccountNumber] = acc
+	s.Balances[acc.AccountNumber] = initialBalance(currency)
 	return acc, s.save()
 }
 
@@ -172,14 +224,245 @@ func (s *State) AddTrade(t brokerv1.TradeLine) (*Trade, error) {
 }
 
 func (s *State) MarkDelivered(ticket string) error {
+	return s.SetWebhookStatus(ticket, WebhookDelivered, "")
+}
+
+// SetWebhookStatus records how the trade's TRADE_CLOSED webhook went.
+func (s *State) SetWebhookStatus(ticket, status, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, t := range s.Trades {
 		if t.Ticket == ticket {
-			t.WebhookDelivered = true
+			t.WebhookStatus, t.WebhookError = status, errMsg
+			t.WebhookDelivered = status == WebhookDelivered
 		}
 	}
 	return s.save()
+}
+
+// initialBalance is the demo deposit of a new account: 10,000 USD either way.
+func initialBalance(currency string) decimal.Decimal {
+	return usdToAccount(decimal.NewFromInt(10000), currency)
+}
+
+// balance must be called with mu held; accounts saved before balances existed get the deposit.
+func (s *State) balance(acc *brokerv1.AccountUpsert) decimal.Decimal {
+	if b, ok := s.Balances[acc.AccountNumber]; ok {
+		return b
+	}
+	return initialBalance(acc.Currency)
+}
+
+// TradingError is a refused order; Code lets the UI show its own wording.
+type TradingError struct {
+	Code string
+	Msg  string
+}
+
+func (e *TradingError) Error() string { return e.Msg }
+
+func tradingErr(code, format string, args ...any) error {
+	return &TradingError{Code: code, Msg: fmt.Sprintf(format, args...)}
+}
+
+// OrderRequest opens a market position.
+type OrderRequest struct {
+	AccountNumber string           `json:"account_number"`
+	Symbol        string           `json:"symbol"`
+	Side          string           `json:"side"`
+	Lots          decimal.Decimal  `json:"lots"`
+	SL            *decimal.Decimal `json:"sl"`
+	TP            *decimal.Decimal `json:"tp"`
+	// Bot orders only, never decoded from a request.
+	Bot     bool          `json:"-"`
+	HoldFor time.Duration `json:"-"`
+}
+
+// OpenPosition fills req at the quote (ask for BUY, bid for SELL) if the account has the free margin.
+func (s *State) OpenPosition(req OrderRequest, quote func(string) (Quote, bool), now time.Time) (*Position, error) {
+	in, ok := instrument(req.Symbol)
+	q, okQ := quote(req.Symbol)
+	if !ok || !okQ {
+		return nil, tradingErr("UNKNOWN_SYMBOL", "unknown symbol %q", req.Symbol)
+	}
+	if req.Side != SideBuy && req.Side != SideSell {
+		return nil, tradingErr("INVALID_SIDE", "side must be BUY or SELL")
+	}
+	if !req.Lots.IsPositive() || req.Lots.Exponent() < -2 || req.Lots.GreaterThan(decimal.NewFromInt(100)) {
+		return nil, tradingErr("INVALID_LOTS", "lots must be 0.01..100 with at most 2 decimals")
+	}
+	price := q.Ask
+	if req.Side == SideSell {
+		price = q.Bid
+	}
+	// SL below / TP above the fill for BUY, the other way round for SELL.
+	check := func(level *decimal.Decimal, below bool, code string) error {
+		if level == nil {
+			return nil
+		}
+		if !level.IsPositive() || (below && !level.LessThan(price)) || (!below && !level.GreaterThan(price)) {
+			return tradingErr(code, "%s is on the wrong side of the price %s", code, price)
+		}
+		return nil
+	}
+	if err := check(req.SL, req.Side == SideBuy, "INVALID_SL"); err != nil {
+		return nil, err
+	}
+	if err := check(req.TP, req.Side == SideSell, "INVALID_TP"); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.Accounts[req.AccountNumber]
+	if !ok {
+		return nil, tradingErr("UNKNOWN_ACCOUNT", "unknown account %q", req.AccountNumber)
+	}
+	if acc.Status != brokerv1.AccountStatusActive {
+		return nil, tradingErr("ACCOUNT_ARCHIVED", "account %s is archived", acc.AccountNumber)
+	}
+	need := marginOf(in, req.Lots, price, acc.Currency)
+	if free := s.freeMargin(acc, quote); need.GreaterThan(free) {
+		return nil, tradingErr("INSUFFICIENT_MARGIN", "needs %s margin, %s free", need, free)
+	}
+	pos := &Position{
+		Ticket: fmt.Sprint(s.NextTicket), AccountNumber: acc.AccountNumber, Symbol: in.Symbol, Side: req.Side,
+		Lots: req.Lots, OpenPrice: price, OpenTime: now.UTC(), SL: req.SL, TP: req.TP,
+	}
+	if req.Bot {
+		pos.Bot = true
+		closeAt := now.UTC().Add(req.HoldFor)
+		pos.CloseAt = &closeAt
+	}
+	s.NextTicket++
+	s.Positions = append(s.Positions, pos)
+	return pos, s.save()
+}
+
+// ClosePosition closes ticket at q, books the P/L and records the trade with
+// its rebate (rebatePerLotUSD, x100 for cent accounts).
+func (s *State) ClosePosition(ticket string, q Quote, reason string, rebatePerLotUSD decimal.Decimal, now time.Time) (*Trade, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, p := range s.Positions {
+		if p.Ticket == ticket {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return nil, tradingErr("UNKNOWN_POSITION", "position %s is not open", ticket)
+	}
+	pos := s.Positions[idx]
+	acc, ok := s.Accounts[pos.AccountNumber]
+	in, okIn := instrument(pos.Symbol)
+	if !ok || !okIn {
+		return nil, tradingErr("UNKNOWN_ACCOUNT", "position %s refers to an unknown account or symbol", ticket)
+	}
+	price := q.Bid
+	if pos.Side == SideSell {
+		price = q.Ask
+	}
+	profit := profitOf(in, pos.Side, pos.Lots, pos.OpenPrice, price, acc.Currency)
+	openTime, openPrice := pos.OpenTime, pos.OpenPrice
+
+	line := brokerv1.TradeLine{
+		Ticket: pos.Ticket, AccountNumber: acc.AccountNumber, Symbol: pos.Symbol, Lots: pos.Lots,
+		OpenTime: &openTime, CloseTime: now.UTC(),
+		RebateAmount: usdToAccount(pos.Lots.Mul(rebatePerLotUSD), acc.Currency).Truncate(6), RebateCurrency: acc.Currency,
+	}
+	if err := line.Validate(); err != nil {
+		return nil, err
+	}
+	tr := &Trade{TradeLine: line, Side: pos.Side, OpenPrice: &openPrice, ClosePrice: &price, Profit: &profit, CloseReason: reason, Bot: pos.Bot}
+	s.Positions = append(s.Positions[:idx], s.Positions[idx+1:]...)
+	s.Balances[acc.AccountNumber] = s.balance(acc).Add(profit)
+	s.Trades = append(s.Trades, tr)
+	cp := *tr
+	return &cp, s.save()
+}
+
+// OpenPositions returns copies of every open position.
+func (s *State) OpenPositions() []Position {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Position, 0, len(s.Positions))
+	for _, p := range s.Positions {
+		out = append(out, *p)
+	}
+	return out
+}
+
+// PositionView is an open position valued at the current price.
+type PositionView struct {
+	Position
+	CurrentPrice decimal.Decimal `json:"current_price"`
+	Profit       decimal.Decimal `json:"profit"`
+}
+
+// AccountView is what the terminal shows for one account.
+type AccountView struct {
+	Account     brokerv1.AccountUpsert `json:"account"`
+	Balance     decimal.Decimal        `json:"balance"`
+	Equity      decimal.Decimal        `json:"equity"`
+	Margin      decimal.Decimal        `json:"margin"`
+	FreeMargin  decimal.Decimal        `json:"free_margin"`
+	MarginLevel *decimal.Decimal       `json:"margin_level"` // percent; nil without open positions
+	Positions   []PositionView         `json:"positions"`
+	Bot         BotConfig              `json:"bot"`
+}
+
+// AccountView values the account's positions with quote.
+func (s *State) AccountView(number string, quote func(string) (Quote, bool)) (*AccountView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.Accounts[number]
+	if !ok {
+		return nil, tradingErr("UNKNOWN_ACCOUNT", "unknown account %q", number)
+	}
+	v := &AccountView{Account: *acc, Balance: s.balance(acc), Positions: []PositionView{}, Bot: s.bot(number)}
+	floating := decimal.Zero
+	for i := len(s.Positions) - 1; i >= 0; i-- {
+		p := s.Positions[i]
+		if p.AccountNumber != number {
+			continue
+		}
+		in, _ := instrument(p.Symbol)
+		q, _ := quote(p.Symbol)
+		price := q.Bid
+		if p.Side == SideSell {
+			price = q.Ask
+		}
+		pv := PositionView{Position: *p, CurrentPrice: price, Profit: profitOf(in, p.Side, p.Lots, p.OpenPrice, price, acc.Currency)}
+		floating = floating.Add(pv.Profit)
+		v.Margin = v.Margin.Add(marginOf(in, p.Lots, p.OpenPrice, acc.Currency))
+		v.Positions = append(v.Positions, pv)
+	}
+	v.Equity = v.Balance.Add(floating)
+	v.FreeMargin = v.Equity.Sub(v.Margin)
+	if v.Margin.IsPositive() {
+		lvl := v.Equity.Div(v.Margin).Mul(decimal.NewFromInt(100)).Round(1)
+		v.MarginLevel = &lvl
+	}
+	return v, nil
+}
+
+// freeMargin must be called with mu held: equity minus the margin in use.
+func (s *State) freeMargin(acc *brokerv1.AccountUpsert, quote func(string) (Quote, bool)) decimal.Decimal {
+	free := s.balance(acc)
+	for _, p := range s.Positions {
+		if p.AccountNumber != acc.AccountNumber {
+			continue
+		}
+		in, _ := instrument(p.Symbol)
+		q, _ := quote(p.Symbol)
+		price := q.Bid
+		if p.Side == SideSell {
+			price = q.Ask
+		}
+		free = free.Add(profitOf(in, p.Side, p.Lots, p.OpenPrice, price, acc.Currency)).Sub(marginOf(in, p.Lots, p.OpenPrice, acc.Currency))
+	}
+	return free
 }
 
 func (s *State) Trade(ticket string) (*Trade, bool) {

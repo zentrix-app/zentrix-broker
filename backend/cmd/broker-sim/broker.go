@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,9 +28,31 @@ type Broker struct {
 	statementToken string
 	http           *http.Client
 	now            func() time.Time
+	market         *Market
+	log            *deliveryLog
 }
 
+// rebatePerLotUSD is what the simulated broker pays per closed lot (spec example).
+var rebatePerLotUSD = decimal.NewFromInt(8)
+
 func (b *Broker) Register(mux *http.ServeMux) {
+	if b.market == nil {
+		b.market = NewMarket(b.now)
+	}
+	b.deliveries()
+	mux.HandleFunc("GET /sim/config", b.getConfig)
+	mux.HandleFunc("PUT /sim/config", b.putConfig)
+	mux.HandleFunc("GET /sim/webhooks", b.listWebhooks)
+	// Terminal: prices, account, positions.
+	mux.HandleFunc("GET /sim/quotes", b.quotes)
+	mux.HandleFunc("GET /sim/candles", b.candles)
+	mux.HandleFunc("GET /sim/accounts/{number}", b.accountView)
+	mux.HandleFunc("POST /sim/positions", b.openPosition)
+	mux.HandleFunc("POST /sim/positions/{ticket}/close", b.closePositionHandler)
+	mux.HandleFunc("POST /sim/trades/{ticket}/resend", b.resendTrade)
+	mux.HandleFunc("GET /sim/accounts/{number}/bot", b.getBot)
+	mux.HandleFunc("PUT /sim/accounts/{number}/bot", b.putBot)
+
 	// Pull direction: Zentrix fetches the daily statement.
 	mux.HandleFunc("GET /statements", b.statement)
 	mux.HandleFunc("GET /health", b.health)
@@ -57,11 +82,30 @@ func (b *Broker) push(ctx context.Context, events []brokerv1.WebhookEvent) PushR
 	if err != nil {
 		return PushResult{Error: err.Error()}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.webhookURL, bytes.NewReader(body))
+	target := b.hookURL()
+	types, tickets := describe(events)
+	ts, sig := brokerv1.SignNow(b.webhookSecret, body, b.now())
+	d := Delivery{
+		ID: "wh-" + randomID(8), Time: b.now().UTC(), Source: sourceOf(ctx), URL: target,
+		EventTypes: types, Tickets: tickets, Timestamp: ts, Signature: sig, Request: body, RequestRaw: string(body),
+	}
+	started := time.Now()
+	res := b.send(ctx, target, body, ts, sig)
+	d.DurationMS = time.Since(started).Milliseconds()
+	d.Status, d.Response, d.Error = res.Status, res.Response, res.Error
+	d.Outcome = DeliveryFailed
+	if res.Status == http.StatusOK {
+		d.Outcome = DeliveryOK
+	}
+	b.deliveries().add(d)
+	return res
+}
+
+func (b *Broker) send(ctx context.Context, target string, body []byte, ts, sig string) PushResult {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return PushResult{Error: err.Error()}
 	}
-	ts, sig := brokerv1.SignNow(b.webhookSecret, body, b.now())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(brokerv1.HeaderTimestamp, ts)
 	req.Header.Set(brokerv1.HeaderSignature, sig)
@@ -105,7 +149,7 @@ func (b *Broker) createClient(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := b.addClient(r.Context(), req)
+	res, err := b.addClient(withSource(r.Context(), "client"), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -173,7 +217,7 @@ func (b *Broker) createAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"account": acc}
 	if req.Push == nil || *req.Push {
-		out["webhook"] = b.push(r.Context(), []brokerv1.WebhookEvent{b.event(brokerv1.EventAccountUpsert, acc)})
+		out["webhook"] = b.push(withSource(r.Context(), "account"), []brokerv1.WebhookEvent{b.event(brokerv1.EventAccountUpsert, acc)})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -210,15 +254,194 @@ func (b *Broker) createTrades(w http.ResponseWriter, r *http.Request) {
 		for _, t := range trades {
 			events = append(events, b.event(brokerv1.EventTradeClosed, t.TradeLine))
 		}
-		res := b.push(r.Context(), events)
-		if res.Status == http.StatusOK {
-			for _, t := range trades {
-				_ = b.state.MarkDelivered(t.Ticket)
-			}
+		res := b.push(withSource(r.Context(), "trades"), events)
+		for _, t := range trades {
+			b.recordPush(t.Ticket, res)
 		}
+		out["webhook"] = res
+	} else {
+		events := make([]brokerv1.WebhookEvent, 0, len(trades))
+		for _, t := range trades {
+			_ = b.state.SetWebhookStatus(t.Ticket, WebhookDropped, "")
+			events = append(events, b.event(brokerv1.EventTradeClosed, t.TradeLine))
+		}
+		b.recordDropped(r.Context(), events)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// recordPush stores the webhook outcome on the trade.
+func (b *Broker) recordPush(ticket string, res PushResult) {
+	if res.Status == http.StatusOK {
+		_ = b.state.SetWebhookStatus(ticket, WebhookDelivered, "")
+		return
+	}
+	msg := res.Error
+	if res.Status != 0 {
+		msg = fmt.Sprintf("HTTP %d", res.Status)
+	}
+	_ = b.state.SetWebhookStatus(ticket, WebhookFailed, msg)
+}
+
+// --- terminal ---
+
+func (b *Broker) quotes(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, b.market.Quotes())
+}
+
+func (b *Broker) candles(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	bars, err := b.market.Candles(r.URL.Query().Get("symbol"), r.URL.Query().Get("tf"), limit)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, bars)
+}
+
+func (b *Broker) accountView(w http.ResponseWriter, r *http.Request) {
+	v, err := b.state.AccountView(r.PathValue("number"), b.market.Quote)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (b *Broker) openPosition(w http.ResponseWriter, r *http.Request) {
+	var req OrderRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	req.Symbol, req.Side = strings.ToUpper(req.Symbol), strings.ToUpper(req.Side)
+	pos, err := b.state.OpenPosition(req, b.market.Quote, b.now())
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"position": pos})
+}
+
+type closeRequest struct {
+	// DropWebhook closes without pushing TRADE_CLOSED: the daily statement must make up for it.
+	DropWebhook bool `json:"drop_webhook"`
+}
+
+func (b *Broker) closePositionHandler(w http.ResponseWriter, r *http.Request) {
+	var req closeRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	trade, res, err := b.closePosition(r.Context(), r.PathValue("ticket"), CloseManual, req.DropWebhook)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	out := map[string]any{"trade": trade}
+	if res != nil {
 		out["webhook"] = res
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// closePosition books the trade, then pushes its webhook unless drop is set.
+func (b *Broker) closePosition(ctx context.Context, ticket, reason string, drop bool) (*Trade, *PushResult, error) {
+	var symbol string
+	for _, p := range b.state.OpenPositions() {
+		if p.Ticket == ticket {
+			symbol = p.Symbol
+		}
+	}
+	q, _ := b.market.Quote(symbol)
+	trade, err := b.state.ClosePosition(ticket, q, reason, rebatePerLotUSD, b.now())
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = withSource(ctx, closeSource(reason))
+	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventTradeClosed, trade.TradeLine)}
+	if drop {
+		_ = b.state.SetWebhookStatus(trade.Ticket, WebhookDropped, "")
+		trade.WebhookStatus = WebhookDropped
+		b.recordDropped(ctx, events)
+		return trade, nil, nil
+	}
+	res := b.push(ctx, events)
+	b.recordPush(trade.Ticket, res)
+	if t, ok := b.state.Trade(trade.Ticket); ok {
+		trade = t
+	}
+	return trade, &res, nil
+}
+
+func (b *Broker) resendTrade(w http.ResponseWriter, r *http.Request) {
+	trade, ok := b.state.Trade(r.PathValue("ticket"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown ticket", "code": "UNKNOWN_TICKET"})
+		return
+	}
+	res := b.push(withSource(r.Context(), "resend"), []brokerv1.WebhookEvent{b.event(brokerv1.EventTradeClosed, trade.TradeLine)})
+	b.recordPush(trade.Ticket, res)
+	trade, _ = b.state.Trade(trade.Ticket)
+	writeJSON(w, http.StatusOK, map[string]any{"trade": trade, "webhook": res})
+}
+
+// Run steps the market, closes positions whose SL or TP was hit and runs auto-trade bots.
+func (b *Broker) Run(ctx context.Context) {
+	t := time.NewTicker(marketStep)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			b.market.Step()
+			b.checkStops(ctx)
+			b.runBots(ctx)
+		}
+	}
+}
+
+func (b *Broker) checkStops(ctx context.Context) {
+	for _, p := range b.state.OpenPositions() {
+		q, ok := b.market.Quote(p.Symbol)
+		if !ok {
+			continue
+		}
+		price, hitSL, hitTP := q.Bid, false, false
+		if p.Side == SideBuy {
+			hitSL = p.SL != nil && price.LessThanOrEqual(*p.SL)
+			hitTP = p.TP != nil && price.GreaterThanOrEqual(*p.TP)
+		} else {
+			price = q.Ask
+			hitSL = p.SL != nil && price.GreaterThanOrEqual(*p.SL)
+			hitTP = p.TP != nil && price.LessThanOrEqual(*p.TP)
+		}
+		reason := ""
+		switch {
+		case hitSL:
+			reason = CloseSL
+		case hitTP:
+			reason = CloseTP
+		default:
+			continue
+		}
+		if _, _, err := b.closePosition(ctx, p.Ticket, reason, false); err != nil {
+			log.Printf("auto-close %s (%s): %v", p.Ticket, reason, err)
+		}
+	}
+}
+
+func writeTradingError(w http.ResponseWriter, err error) {
+	var te *TradingError
+	if errors.As(err, &te) {
+		status := http.StatusBadRequest
+		if te.Code == "UNKNOWN_ACCOUNT" || te.Code == "UNKNOWN_POSITION" {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": te.Msg, "code": te.Code})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 }
 
 func (b *Broker) generateTrades(req tradesRequest) ([]*Trade, error) {
@@ -349,7 +572,7 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	var results []PushResult
 	for start := 0; start < len(events); start += brokerv1.MaxWebhookEvents {
 		end := min(start+brokerv1.MaxWebhookEvents, len(events))
-		results = append(results, b.push(r.Context(), events[start:end]))
+		results = append(results, b.push(withSource(r.Context(), "push-all"), events[start:end]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
@@ -368,7 +591,7 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 		if _, exists := b.state.Client(p.ClientID); exists {
 			continue
 		}
-		res, err := b.addClient(r.Context(), p)
+		res, err := b.addClient(withSource(r.Context(), "seed"), p)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
