@@ -22,6 +22,7 @@ type Client struct {
 	Name          string `json:"name"`
 	IsPartner     bool   `json:"is_partner"`
 	PartnerCode   string `json:"partner_code,omitempty"`
+	Wallet        string `json:"wallet,omitempty"` // BSC address the rebate is paid to
 }
 
 // Webhook delivery outcomes of a closed trade.
@@ -96,6 +97,8 @@ type State struct {
 	WebhookURL  string                             `json:"webhook_url,omitempty"` // set from the UI; empty uses SIM_WEBHOOK_URL
 	NextTicket  int64                              `json:"next_ticket"`
 	NextAccount int64                              `json:"next_account"`
+	Payouts     []*Payout                          `json:"payouts,omitempty"`
+	NextPayout  int64                              `json:"next_payout,omitempty"`
 }
 
 func LoadState(path string) (*State, error) {

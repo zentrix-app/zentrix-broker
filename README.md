@@ -41,6 +41,17 @@ make run-server
 make docker-build
 ```
 
+### Rebate payout on BSC testnet (local only)
+
+The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's 0.2 USDT fee. The feature is off unless all three variables are set in `backend/.sim.env`; never put them in the VPS `.env`.
+
+| Variable | Meaning |
+|---|---|
+| `SIM_PAYOUT_RPC_URL` | Testnet RPC, e.g. `https://data-seed-prebsc-1-s1.binance.org:8545` (BSC mainnet is refused) |
+| `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
+| `SIM_PAYOUT_PRIVATE_KEY` | Key of a wallet with `RELAYER_ROLE` on that vault and some tBNB for gas |
+| `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
+
 ### Frontend
 
 ```bash
