@@ -8,6 +8,7 @@ import { ErrorBanner, IconButton, LogoMark, PanelBoundary } from '../ui';
 import { AccountSwitcher, BotRunningPill, Metric, metricValues } from './TerminalHeader';
 import { Watchlist } from './Watchlist';
 import { AutoTrade } from './AutoTrade';
+import { RebatePayout } from './RebatePayout';
 import { ChartPanel } from './TradingChart';
 import { BottomPanel } from './BottomPanel';
 import { LotInput, OrderTicket, orderErrorText } from './OrderTicket';
@@ -111,6 +112,7 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
               disabled={p.offline}
               onSaved={p.onChanged}
             />
+            <RebatePayout client={p.client} disabled={p.offline} />
           </aside>
         </div>
       </div>

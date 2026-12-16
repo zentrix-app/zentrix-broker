@@ -5,6 +5,7 @@ export interface Client {
   is_partner: boolean;
   partner_code?: string;
   email_verified: boolean;
+  wallet?: string;
 }
 
 export interface Account {
@@ -174,4 +175,53 @@ export interface SimConfig {
 
 export interface WebhooksResponse extends SimConfig {
   deliveries: Delivery[];
+}
+
+/** Testnet vault the simulator pays rebates from; enabled is false when SIM_PAYOUT_* is unset. */
+export interface VaultInfo {
+  enabled: boolean;
+  chain_id?: number;
+  vault?: string;
+  token?: string;
+  relayer?: string;
+  explorer?: string;
+  fee: string;
+  max_payout: string;
+  available: string;
+  remaining_daily: string;
+  relayer_gas: string;
+  paused: boolean;
+  error?: string;
+}
+
+export type PayoutStatus = 'PENDING' | 'CONFIRMED' | 'FAILED';
+
+/** One on-chain rebate payment, amounts in USD. */
+export interface Payout {
+  id: string;
+  client_id: string;
+  wallet: string;
+  payout_id: string;
+  gross: string;
+  fee: string;
+  net: string;
+  status: PayoutStatus;
+  tx_hash?: string;
+  block?: number;
+  error?: string;
+  deadline: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A client's rebate ledger in USD across all of its accounts. */
+export interface RebateSummary {
+  client_id: string;
+  wallet: string;
+  earned: string;
+  recalled: string;
+  paid: string;
+  pending: string;
+  unpaid: string;
+  payouts: Payout[];
 }

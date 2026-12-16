@@ -1,4 +1,20 @@
-import { SimulatorState, PushResult, AccountView, BotConfig, BotSettings, Candle, Position, Quote, Side, SimConfig, Trade, WebhooksResponse } from '../types';
+import {
+  SimulatorState,
+  PushResult,
+  AccountView,
+  BotConfig,
+  BotSettings,
+  Candle,
+  Payout,
+  Position,
+  Quote,
+  RebateSummary,
+  Side,
+  SimConfig,
+  Trade,
+  VaultInfo,
+  WebhooksResponse,
+} from '../types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
 
@@ -61,6 +77,19 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ webhook_url: url }),
     }),
+
+  payoutInfo: () => request<VaultInfo>('/sim/payout'),
+
+  clientRebate: (clientId: string) => request<RebateSummary>(`/sim/clients/${encodeURIComponent(clientId)}/rebate`),
+
+  setWallet: (clientId: string, wallet: string) =>
+    request<RebateSummary>(`/sim/clients/${encodeURIComponent(clientId)}/wallet`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wallet }),
+    }),
+
+  createPayout: (clientId: string) => postJSON<Payout>(`/sim/clients/${encodeURIComponent(clientId)}/payouts`),
 
   resendTrade: (ticket: string) => postJSON<{ trade: Trade; webhook: PushResult }>(`/sim/trades/${ticket}/resend`),
 
