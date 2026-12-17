@@ -54,7 +54,7 @@ jobs:
         run: bunx tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict worker.ts
 
       - name: Upload built frontend assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist
