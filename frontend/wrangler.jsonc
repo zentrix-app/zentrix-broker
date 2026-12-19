@@ -10,7 +10,7 @@
     }
   ],
   "vars": {
-    "SIM_BACKEND_URL": "https://sim.zentrix.cash"
+    "SIM_BACKEND_URL": "https://broker-origin.zentrix.cash"
   },
   "assets": {
     "directory": "./dist",

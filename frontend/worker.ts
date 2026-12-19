@@ -7,7 +7,7 @@ interface Env {
   CF_ACCESS_CLIENT_SECRET?: string;
 }
 
-const DEFAULT_BACKEND_URL = 'https://sim.zentrix.cash';
+const DEFAULT_BACKEND_URL = 'https://broker-origin.zentrix.cash';
 
 const PROXY_PREFIXES = [
   '/sim/',
