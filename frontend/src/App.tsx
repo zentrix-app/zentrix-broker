@@ -180,6 +180,7 @@ export const App: React.FC = () => {
           <PersonalArea
             currentClient={client}
             accounts={accounts}
+            balances={balances}
             onAccountCreated={state.reload}
             onClientUpdated={state.reload}
             onWebhookLogged={logWebhook}

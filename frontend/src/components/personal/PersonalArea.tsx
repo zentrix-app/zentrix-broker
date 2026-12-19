@@ -6,6 +6,7 @@ import { Wallet, Plus, ShieldCheck } from 'lucide-react';
 interface PersonalAreaProps {
   currentClient: Client | null;
   accounts: Account[];
+  balances: Record<string, string>;
   onAccountCreated: () => void;
   onClientUpdated: () => void;
   onWebhookLogged: (log: WebhookLogItem) => void;
@@ -14,6 +15,7 @@ interface PersonalAreaProps {
 export const PersonalArea: React.FC<PersonalAreaProps> = ({
   currentClient,
   accounts,
+  balances,
   onAccountCreated,
   onClientUpdated,
   onWebhookLogged,
@@ -163,9 +165,9 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
                     </span>
                   </div>
                   <div className="mt-2 text-xs text-[#848E9C] flex items-center gap-4">
-                    <span>Đòn bẩy: 1:2000</span>
-                    <span>Server: Exness-Real7</span>
-                    <span>Số dư khả dụng: <strong className="text-white">10,000.00 {acc.currency}</strong></span>
+                    <span>Đòn bẩy: 1:100</span>
+                    <span>Server: Broker-Sim</span>
+                    <span>Số dư: <strong className="text-white">{Number(balances[acc.account_number] ?? (acc.currency === 'USC' ? 1000000 : 10000)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {acc.currency}</strong></span>
                   </div>
                 </div>
 

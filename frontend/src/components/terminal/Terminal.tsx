@@ -153,6 +153,9 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
       <div className="flex-1">
         <BottomPanel {...panelProps} mobile className="min-h-[240px]" />
       </div>
+      <div className="bg-surface">
+        <RebatePayout client={p.client} disabled={p.offline} />
+      </div>
       <div className="sticky bottom-0 z-30 border-t border-line bg-surface p-2.5">
         {mobileError && (
           <p role="alert" className="mb-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
