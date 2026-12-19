@@ -166,9 +166,8 @@ export const api = {
   },
 
   async createClawback(data: {
-    original_ticket: string;
+    ticket: string;
     amount: string;
-    currency?: string;
     reason?: string;
     statement_date?: string;
   }): Promise<any> {
@@ -192,7 +191,7 @@ export const api = {
 
   async getStatement(date?: string): Promise<any> {
     const d = date || new Date().toISOString().slice(0, 10);
-    const res = await fetch(apiUrl(`/statements?date=${d}`));
+    const res = await fetch(apiUrl(`/sim/statements?date=${encodeURIComponent(d)}`));
     if (!res.ok) throw new Error(`Failed to fetch statement for ${d}`);
     return res.json();
   },

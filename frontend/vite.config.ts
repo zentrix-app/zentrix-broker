@@ -16,6 +16,10 @@ export default defineConfig({
       '/statements': 'http://127.0.0.1:9100',
       '/health': 'http://127.0.0.1:9100',
       '/oauth': 'http://127.0.0.1:9100',
+      '/authorize': 'http://127.0.0.1:9100',
+      '/token': 'http://127.0.0.1:9100',
+      '/jwks': 'http://127.0.0.1:9100',
+      '/.well-known': 'http://127.0.0.1:9100',
     },
   },
   build: {

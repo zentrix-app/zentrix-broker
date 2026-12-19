@@ -72,7 +72,8 @@ sequenceDiagram
 
 - **Backend (`backend/`)**:
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), partner listing (`GET /api/v1/brokers/:broker/partners`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
-  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`/statements`), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`). Subcommands: `setup`, `serve` (default), `login <client>`.
+  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` unauthenticated preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
+    - **Security note**: `/sim/*` has no built-in auth and `broker-sim` only binds to loopback; when proxied through `broker-origin.zentrix.cash` (`network_mode: host`), keep Cloudflare Access / Tunnel enabled to restrict access.
 - **Frontend (`frontend/`)**:
   - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
 
@@ -101,16 +102,17 @@ make run-server
 make docker-build
 ```
 
-### Rebate Payout on BSC Testnet (Local Only)
+### Rebate Payout on BSC Testnet (Local & Staging Testnet Only)
 
-The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env`; never put them in the VPS `.env`.
+The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
 
 | Variable | Meaning |
 |---|---|
 | `SIM_PAYOUT_RPC_URL` | Testnet RPC, e.g. `https://data-seed-prebsc-1-s1.binance.org:8545` (BSC mainnet is refused) |
 | `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
-| `SIM_PAYOUT_PRIVATE_KEY` | Key of a wallet with `RELAYER_ROLE` on that vault and some tBNB for gas |
+| `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with `RELAYER_ROLE` on that vault and some tBNB for gas |
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
+| `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
 
 ### Frontend
 
