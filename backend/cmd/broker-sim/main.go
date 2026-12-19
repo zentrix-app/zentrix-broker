@@ -106,9 +106,17 @@ func serve() error {
 
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
+	if vault, err := payoutVault(); err != nil {
+		return err
+	} else if vault != nil {
+		broker.vault = vault
+		log.Printf("rebate payout on: vault %s, relayer %s, chain %s", vault.vault.Hex(), vault.from.Hex(), vault.chainID)
+	}
+
 	runCtx, stopRun := context.WithCancel(context.Background())
 	defer stopRun()
 	go broker.Run(runCtx)
+	go broker.watchPayouts(runCtx)
 
 	go func() {
 		log.Printf("broker-sim on http://%s (issuer %s, webhooks -> %s)", addr, issuer, broker.hookURL())
@@ -144,4 +152,19 @@ func login(args []string) error {
 	}
 	fmt.Println(out)
 	return nil
+}
+
+// payoutVault connects to the testnet vault when SIM_PAYOUT_* is set; unset keeps payouts off.
+func payoutVault() (*vaultClient, error) {
+	cfg := VaultConfig{RPCURL: os.Getenv("SIM_PAYOUT_RPC_URL"), Vault: os.Getenv("SIM_PAYOUT_VAULT"),
+		PrivateKey: os.Getenv("SIM_PAYOUT_PRIVATE_KEY"), Explorer: env("SIM_PAYOUT_EXPLORER", "https://testnet.bscscan.com")}
+	if cfg.RPCURL == "" && cfg.Vault == "" && cfg.PrivateKey == "" {
+		return nil, nil
+	}
+	if cfg.RPCURL == "" || cfg.Vault == "" || cfg.PrivateKey == "" {
+		return nil, errors.New("rebate payout needs SIM_PAYOUT_RPC_URL, SIM_PAYOUT_VAULT and SIM_PAYOUT_PRIVATE_KEY together")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return newVaultClient(ctx, cfg)
 }

@@ -30,6 +30,7 @@ type Broker struct {
 	now            func() time.Time
 	market         *Market
 	log            *deliveryLog
+	vault          *vaultClient // nil unless SIM_PAYOUT_* is set
 }
 
 // rebatePerLotUSD is what the simulated broker pays per closed lot (spec example).
@@ -52,6 +53,10 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sim/trades/{ticket}/resend", b.resendTrade)
 	mux.HandleFunc("GET /sim/accounts/{number}/bot", b.getBot)
 	mux.HandleFunc("PUT /sim/accounts/{number}/bot", b.putBot)
+	mux.HandleFunc("GET /sim/payout", b.payoutInfo)
+	mux.HandleFunc("GET /sim/clients/{id}/rebate", b.clientRebate)
+	mux.HandleFunc("PUT /sim/clients/{id}/wallet", b.putWallet)
+	mux.HandleFunc("POST /sim/clients/{id}/payouts", b.createPayout)
 
 	// Pull direction: Zentrix fetches the daily statement.
 	mux.HandleFunc("GET /statements", b.statement)
@@ -435,7 +440,7 @@ func writeTradingError(w http.ResponseWriter, err error) {
 	var te *TradingError
 	if errors.As(err, &te) {
 		status := http.StatusBadRequest
-		if te.Code == "UNKNOWN_ACCOUNT" || te.Code == "UNKNOWN_POSITION" {
+		if te.Code == "UNKNOWN_ACCOUNT" || te.Code == "UNKNOWN_POSITION" || te.Code == "UNKNOWN_CLIENT" {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]string{"error": te.Msg, "code": te.Code})
