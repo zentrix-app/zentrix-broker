@@ -34,10 +34,49 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      PORT: ${BROKER_SVC_PORT:-8084}
+      DB_PORT: ${DB_PORT:-5433}
+      DB_NAME: ${DB_NAME:-zentrix}
     volumes:
       - ./configs:/app/configs:ro
+      - ./keys:/app/.keys:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8082/health"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT:-8084}/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  broker-svc-staging:
+    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:-latest}
+    container_name: zentrix-broker-svc-staging
+    profiles: ["ingestion"]
+    command: ["/app/broker-svc"]
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: staging
+      PORT: ${BROKER_SVC_STAGING_PORT:-8085}
+      DB_HOST: ${STAG_DB_HOST:-127.0.0.1}
+      DB_PORT: ${STAG_DB_PORT:-5434}
+      DB_NAME: ${STAG_DB_NAME:-zentrix_staging}
+      DB_USER: ${STAG_DB_USER:-admin}
+      DB_PASSWORD: ${STAG_DB_PASSWORD:-}
+      DB_SSLMODE: ${STAG_DB_SSLMODE:-disable}
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./keys:/app/.keys:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT:-8085}/health"]
       interval: 15s
       timeout: 5s
       retries: 5
