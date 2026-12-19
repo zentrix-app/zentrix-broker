@@ -58,7 +58,7 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
     setLoading(true);
     try {
       await api.createClawback({
-        original_ticket: selectedTicket,
+        ticket: selectedTicket,
         amount: clawbackAmount,
         reason: clawbackReason,
         statement_date: statementDate,

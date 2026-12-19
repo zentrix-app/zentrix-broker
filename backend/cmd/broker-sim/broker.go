@@ -64,6 +64,7 @@ func (b *Broker) Register(mux *http.ServeMux) {
 
 	// Simulator controls (local only, no auth).
 	mux.HandleFunc("GET /sim/state", b.getState)
+	mux.HandleFunc("GET /sim/statements", b.simStatement)
 	mux.HandleFunc("POST /sim/seed", b.seed)
 	mux.HandleFunc("POST /sim/clients", b.createClient)
 	mux.HandleFunc("POST /sim/accounts", b.createAccount)
@@ -624,6 +625,14 @@ func (b *Broker) statement(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 		return
 	}
+	b.writeStatement(w, r)
+}
+
+func (b *Broker) simStatement(w http.ResponseWriter, r *http.Request) {
+	b.writeStatement(w, r)
+}
+
+func (b *Broker) writeStatement(w http.ResponseWriter, r *http.Request) {
 	st, err := b.state.Statement(r.URL.Query().Get("date"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

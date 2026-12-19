@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -70,12 +71,17 @@ func serve() error {
 		return fmt.Errorf("SIM_ADDR must be a loopback address, got %q", addr)
 	}
 
-	state, err := LoadState(env("SIM_STATE_FILE", ".sim-state.json"))
+	stateFile := env("SIM_STATE_FILE", ".sim-state.json")
+	state, err := LoadState(stateFile)
 	if err != nil {
 		return err
 	}
-	idp, err := NewIdP(issuer, env("SIM_CLIENT_ID", "zentrix-local"), os.Getenv("SIM_CLIENT_SECRET"),
-		strings.Split(env("SIM_REDIRECT_URIS", "http://localhost:3000/auth/sso/callback"), ","), state)
+	keyFile := os.Getenv("SIM_OIDC_KEY_FILE")
+	if keyFile == "" && stateFile != "" {
+		keyFile = filepath.Join(filepath.Dir(stateFile), ".sim-oidc-key.pem")
+	}
+	idp, err := NewIdPWithKeyFile(issuer, env("SIM_CLIENT_ID", "zentrix-local"), os.Getenv("SIM_CLIENT_SECRET"),
+		strings.Split(env("SIM_REDIRECT_URIS", "http://localhost:3000/auth/sso/callback"), ","), state, keyFile)
 	if err != nil {
 		return err
 	}

@@ -406,3 +406,61 @@ func TestTokenEndpointEnforcesPKCEAndRedirect(t *testing.T) {
 		t.Fatal("mismatching redirect_uri accepted")
 	}
 }
+
+func TestSimStatementPreviewWithoutToken(t *testing.T) {
+	h := newHarness(t)
+	h.post(t, "/sim/seed", nil)
+	day := "2026-10-22"
+
+	// UI preview endpoint works without exposing SIM_STATEMENT_TOKEN.
+	resp, err := http.Get(h.sim.URL + "/sim/statements?date=" + day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /sim/statements status %d, want 200", resp.StatusCode)
+	}
+	var st brokerv1.Statement
+	dec := json.NewDecoder(resp.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.StatementDate != day || st.ValidateHeader() != nil {
+		t.Fatalf("unexpected statement: %+v", st)
+	}
+
+	// broker-svc pull endpoint remains Bearer-token protected.
+	if _, status := h.statement(t, day, ""); status != http.StatusUnauthorized {
+		t.Fatalf("GET /statements without token: %d, want 401", status)
+	}
+}
+
+func TestIdPKeyPersistsAcrossRestarts(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), ".sim-oidc-key.pem")
+	st, _ := LoadState("")
+
+	first, err := NewIdPWithKeyFile("http://localhost:9100", "zentrix-local", "", []string{testRedirect}, st, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewIdPWithKeyFile("http://localhost:9100", "zentrix-local", "", []string{testRedirect}, st, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first.keyID != second.keyID {
+		t.Fatalf("kid changed across restart: %q != %q", first.keyID, second.keyID)
+	}
+	if first.key.N.Cmp(second.key.N) != 0 {
+		t.Fatal("RSA modulus changed across restart")
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("key file permissions = %o, want 0600", info.Mode().Perm())
+	}
+}

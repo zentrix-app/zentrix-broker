@@ -5,12 +5,19 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"html/template"
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +52,13 @@ type authCode struct {
 }
 
 func NewIdP(issuer, clientID, clientSecret string, redirects []string, st *State) (*IdP, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	return NewIdPWithKeyFile(issuer, clientID, clientSecret, redirects, st, "")
+}
+
+// NewIdPWithKeyFile persists the RSA signing key and deterministic kid at keyPath
+// when non-empty, so restarts do not invalidate cached JWKS or issued id_tokens.
+func NewIdPWithKeyFile(issuer, clientID, clientSecret string, redirects []string, st *State, keyPath string) (*IdP, error) {
+	key, keyID, err := loadOrCreateRSAKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -55,9 +68,71 @@ func NewIdP(issuer, clientID, clientSecret string, redirects []string, st *State
 	}
 	return &IdP{
 		issuer: strings.TrimRight(issuer, "/"), clientID: clientID, clientSecret: clientSecret,
-		redirects: allowed, state: st, key: key, keyID: "sim-" + randomID(4),
+		redirects: allowed, state: st, key: key, keyID: keyID,
 		now: time.Now, codes: map[string]*authCode{},
 	}, nil
+}
+
+func loadOrCreateRSAKey(path string) (*rsa.PrivateKey, string, error) {
+	if path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			key, err := parseRSAPrivateKeyPEM(raw)
+			if err != nil {
+				return nil, "", fmt.Errorf("oidc key file %s: %w", path, err)
+			}
+			return key, rsaKeyID(&key.PublicKey), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("read oidc key file %s: %w", path, err)
+		}
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, "", err
+	}
+	if path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, "", fmt.Errorf("create oidc key dir: %w", err)
+		}
+		block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, pem.EncodeToMemory(block), 0o600); err != nil {
+			return nil, "", fmt.Errorf("write oidc key file %s: %w", path, err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			_ = os.Remove(tmp)
+			return nil, "", fmt.Errorf("save oidc key file %s: %w", path, err)
+		}
+	}
+	return key, rsaKeyID(&key.PublicKey), nil
+}
+
+func parseRSAPrivateKeyPEM(raw []byte) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, errors.New("invalid PEM block")
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	rsaKey, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("key is not RSA")
+	}
+	return rsaKey, nil
+}
+
+func rsaKeyID(pub *rsa.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "sim-" + randomID(4)
+	}
+	sum := sha256.Sum256(der)
+	return "sim-" + hex.EncodeToString(sum[:4])
 }
 
 func (p *IdP) Register(mux *http.ServeMux) {
