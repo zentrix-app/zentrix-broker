@@ -71,6 +71,36 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sim/trades", b.createTrades)
 	mux.HandleFunc("POST /sim/clawbacks", b.createClawback)
 	mux.HandleFunc("POST /sim/push-all", b.pushAll)
+	mux.HandleFunc("PUT /sim/balances", b.putBalances)
+}
+
+type balancesRequest struct {
+	// AccountNumber limits the change to one account; empty sets every account.
+	AccountNumber string `json:"account_number"`
+	BalanceUSD    string `json:"balance_usd"`
+}
+
+// putBalances tops accounts up to a balance; open positions are left as they are.
+func (b *Broker) putBalances(w http.ResponseWriter, r *http.Request) {
+	var req balancesRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	usd := initialBalanceUSD
+	if req.BalanceUSD != "" {
+		v, err := decimal.NewFromString(req.BalanceUSD)
+		if err != nil || v.IsNegative() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "balance_usd must be a non-negative number"})
+			return
+		}
+		usd = v
+	}
+	accounts, err := b.state.SetBalances(req.AccountNumber, usd)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"balance_usd": usd, "accounts": accounts})
 }
 
 // --- push ---

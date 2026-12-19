@@ -44,7 +44,7 @@ func TestTerminalOpenCloseBooksProfitAndPushesTrade(t *testing.T) {
 	sent := len(h.received)
 
 	v := h.view(t, acc)
-	if !v.Balance.Equal(decimal.NewFromInt(10000)) || len(v.Positions) != 0 || v.MarginLevel != nil {
+	if !v.Balance.Equal(initialBalanceUSD) || len(v.Positions) != 0 || v.MarginLevel != nil {
 		t.Fatalf("fresh account view %+v", v)
 	}
 
@@ -73,7 +73,7 @@ func TestTerminalOpenCloseBooksProfitAndPushesTrade(t *testing.T) {
 	}
 
 	v = h.view(t, acc)
-	if len(v.Positions) != 0 || !v.Balance.GreaterThan(decimal.NewFromInt(10000)) {
+	if len(v.Positions) != 0 || !v.Balance.GreaterThan(initialBalanceUSD) {
 		t.Fatalf("profit not booked: %+v", v)
 	}
 	if code, _ := h.postStatus(t, "/sim/positions/"+ticket+"/close", nil); code != http.StatusNotFound {
@@ -85,6 +85,8 @@ func TestTerminalRefusesBadOrders(t *testing.T) {
 	h := newHarness(t)
 	h.post(t, "/sim/seed", nil)
 	acc := accountOf(t, h, "sim-lan")
+	// A small balance so 50 lots of gold cannot be margined.
+	h.put(t, "/sim/balances", map[string]string{"account_number": acc, "balance_usd": "10000"})
 
 	cases := map[string]map[string]any{
 		"INSUFFICIENT_MARGIN": {"account_number": acc, "symbol": "XAUUSD", "side": "BUY", "lots": "50"},
@@ -153,5 +155,34 @@ func TestCandlesEndAtCurrentPrice(t *testing.T) {
 		if b.High < b.Open || b.High < b.Close || b.Low > b.Open || b.Low > b.Close {
 			t.Fatalf("bad bar %+v", b)
 		}
+	}
+}
+
+func TestPutBalancesTopsUpAccounts(t *testing.T) {
+	h := newHarness(t)
+	h.post(t, "/sim/seed", nil)
+	acc := accountOf(t, h, "sim-minh")
+
+	status, out := h.put(t, "/sim/balances", map[string]string{"account_number": acc, "balance_usd": "2500"})
+	if status != http.StatusOK || len(out["accounts"].([]any)) != 1 {
+		t.Fatalf("one account: %d %v", status, out)
+	}
+	if v := h.view(t, acc); !v.Balance.Equal(decimal.NewFromInt(2500)) {
+		t.Fatalf("balance = %s", v.Balance)
+	}
+
+	// Empty body resets every account to the default deposit.
+	if status, out = h.put(t, "/sim/balances", map[string]string{}); status != http.StatusOK || len(out["accounts"].([]any)) < 2 {
+		t.Fatalf("all accounts: %d %v", status, out)
+	}
+	if v := h.view(t, acc); !v.Balance.Equal(initialBalanceUSD) {
+		t.Fatalf("balance = %s", v.Balance)
+	}
+
+	if status, _ = h.put(t, "/sim/balances", map[string]string{"account_number": "999"}); status != http.StatusNotFound {
+		t.Fatalf("unknown account: %d", status)
+	}
+	if status, _ = h.put(t, "/sim/balances", map[string]string{"balance_usd": "-1"}); status != http.StatusBadRequest {
+		t.Fatalf("negative: %d", status)
 	}
 }
