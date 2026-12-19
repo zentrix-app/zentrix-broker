@@ -142,6 +142,67 @@ jobs:
             backend/configs/ \
             "$VPS_SSH_USER@$VPS_SSH_HOST:$VPS_DEPLOY_PATH/configs/"
 
+      # Upsert runtime secrets into the VPS .env; keys without a secret keep their current value.
+      - name: Sync runtime env to VPS
+        env:
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || vars.VPS_SSH_PORT || '22' }}
+          VPS_DEPLOY_PATH: ${{ secrets.VPS_DEPLOY_PATH || vars.VPS_DEPLOY_PATH || '/opt/zentrix-broker/backend' }}
+          SIM_ADDR: ${{ secrets.SIM_ADDR }}
+          SIM_ISSUER: ${{ secrets.SIM_ISSUER }}
+          SIM_CLIENT_ID: ${{ secrets.SIM_CLIENT_ID }}
+          SIM_REDIRECT_URIS: ${{ secrets.SIM_REDIRECT_URIS }}
+          SIM_WEBHOOK_URL: ${{ secrets.SIM_WEBHOOK_URL }}
+          SIM_WEBHOOK_SECRET: ${{ secrets.SIM_WEBHOOK_SECRET }}
+          SIM_STATEMENT_TOKEN: ${{ secrets.SIM_STATEMENT_TOKEN }}
+          SIM_BROKER_CODE: ${{ secrets.SIM_BROKER_CODE }}
+          BROKER_WEBHOOK_SECRETS: ${{ secrets.BROKER_WEBHOOK_SECRETS }}
+          BROKER_STATEMENT_SOURCES: ${{ secrets.BROKER_STATEMENT_SOURCES }}
+          AUTH_SSO_REDIRECT_URIS: ${{ secrets.AUTH_SSO_REDIRECT_URIS }}
+          SIM_ADMIN_EMAIL: ${{ secrets.SIM_ADMIN_EMAIL }}
+          SIM_ADMIN_PASSWORD: ${{ secrets.SIM_ADMIN_PASSWORD }}
+          SIM_TENANT_ID: ${{ secrets.SIM_TENANT_ID }}
+          SIM_PAYOUT_RPC_URL: ${{ secrets.SIM_PAYOUT_RPC_URL }}
+          SIM_PAYOUT_VAULT: ${{ secrets.SIM_PAYOUT_VAULT }}
+          SIM_PAYOUT_PRIVATE_KEY: ${{ secrets.SIM_PAYOUT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          KEYS="SIM_ADDR SIM_ISSUER SIM_CLIENT_ID SIM_REDIRECT_URIS SIM_WEBHOOK_URL SIM_WEBHOOK_SECRET
+            SIM_STATEMENT_TOKEN SIM_BROKER_CODE BROKER_WEBHOOK_SECRETS BROKER_STATEMENT_SOURCES
+            AUTH_SSO_REDIRECT_URIS SIM_ADMIN_EMAIL SIM_ADMIN_PASSWORD SIM_TENANT_ID
+            SIM_PAYOUT_RPC_URL SIM_PAYOUT_VAULT SIM_PAYOUT_PRIVATE_KEY"
+
+          umask 077
+          UPDATES=$(mktemp)
+          trap 'rm -f "$UPDATES"' EXIT
+          for k in $KEYS; do
+            v="${!k:-}"
+            [ -z "$v" ] && continue
+            case "$v" in *\'*|*$'\n'*) echo "::error::$k contains a single quote or newline"; exit 1 ;; esac
+            # Single quotes keep compose from interpolating the value.
+            printf "%s='%s'\n" "$k" "$v" >> "$UPDATES"
+          done
+          if [ ! -s "$UPDATES" ]; then
+            echo "No runtime secrets set; leaving VPS .env unchanged."
+            exit 0
+          fi
+
+          SSH="ssh -i $HOME/.ssh/id_deploy -p $VPS_SSH_PORT -o BatchMode=yes -o IdentitiesOnly=yes $VPS_SSH_USER@$VPS_SSH_HOST"
+          # Values go over stdin so they never appear in a remote command line.
+          $SSH "umask 077 && cat > '$VPS_DEPLOY_PATH/.env.ci'" < "$UPDATES"
+          $SSH bash -s -- "$VPS_DEPLOY_PATH" <<'EOF'
+          set -euo pipefail
+          cd "$1"
+          umask 077
+          touch .env
+          awk -F= 'NR==FNR { set[$1]=1; next } !($1 in set)' .env.ci .env > .env.tmp
+          cat .env.ci >> .env.tmp
+          mv .env.tmp .env
+          echo "Updated keys: $(cut -d= -f1 .env.ci | tr '\n' ' ')"
+          rm -f .env.ci
+          EOF
+
       - name: Pull image and deploy with rollback
         env:
           VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
