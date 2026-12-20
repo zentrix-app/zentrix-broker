@@ -47,6 +47,16 @@ type PublishFunc func(ctx context.Context, msg *OutboxMessage) error
 // ErrPublishDeferred skips a message this cycle without counting an attempt; its key stays blocked.
 var ErrPublishDeferred = errors.New("outbox: publish deferred")
 
+// RetryAfterError wraps a publish failure with the duration to wait before
+// claiming the message again.
+type RetryAfterError struct {
+	Err   error
+	Delay time.Duration
+}
+
+func (e *RetryAfterError) Error() string { return e.Err.Error() }
+func (e *RetryAfterError) Unwrap() error { return e.Err }
+
 // OutboxRepository abstracts database operations on the outbox table.
 type OutboxRepository interface {
 	// Save inserts msg. Pass the business transaction as tx so the message is
