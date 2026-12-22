@@ -72,6 +72,7 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sim/clawbacks", b.createClawback)
 	mux.HandleFunc("POST /sim/push-all", b.pushAll)
 	mux.HandleFunc("PUT /sim/balances", b.putBalances)
+	mux.HandleFunc("GET /sim/payouts", b.listPayouts)
 }
 
 type balancesRequest struct {

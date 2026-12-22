@@ -110,9 +110,29 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 |---|---|
 | `SIM_PAYOUT_RPC_URL` | Testnet RPC, e.g. `https://data-seed-prebsc-1-s1.binance.org:8545` (BSC mainnet is refused) |
 | `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
-| `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with `RELAYER_ROLE` on that vault and some tBNB for gas |
+| `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with **only** `RELAYER_ROLE` on that vault and some tBNB for gas; never the admin/deployer key |
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
+
+### Vault watchdog
+
+`cmd/vault-watchdog` (container `zentrix-vault-watchdog`) reads every vault event and pauses the vault with a `PAUSER_ROLE`-only key when:
+
+- a `PaidOut` has a payout id, recipient or amount that is not in any ledger (`WATCHDOG_LEDGER_URLS`, default broker-sim `GET /sim/payouts`), or
+- payouts in the last hour exceed `WATCHDOG_HOURLY_LIMIT` USD (default 300).
+
+Role grants, limit changes, admin transfers and treasury withdrawals only alert. Alerts go to the log and, when set, to Telegram.
+
+| Variable | Meaning |
+|---|---|
+| `WATCHDOG_PAUSER_PRIVATE_KEY` | Key with only `PAUSER_ROLE` and some tBNB; without it the watchdog only alerts |
+| `WATCHDOG_RPC_URL` | RPC that serves `eth_getLogs` (default `https://bsc-testnet-rpc.publicnode.com`); `SIM_PAYOUT_RPC_URL` is the fallback |
+| `WATCHDOG_VAULT` | Default `SIM_PAYOUT_VAULT` |
+| `WATCHDOG_LEDGER_URLS` | Comma-separated URLs returning `{"payouts":[{"payout_id","wallet","gross"}]}`; add payout-svc here once it pays from the vault |
+| `WATCHDOG_HOURLY_LIMIT` | Rolling one-hour payout cap in USD |
+| `WATCHDOG_TELEGRAM_BOT_TOKEN`, `WATCHDOG_TELEGRAM_CHAT_ID`, `WATCHDOG_TELEGRAM_THREAD_ID` | Optional Telegram alerts |
+
+Only the vault admin can `unpause()`.
 
 ### Frontend
 

@@ -165,6 +165,17 @@ func (s *State) UpdatePayout(id string, now time.Time, fn func(*Payout)) (*Payou
 	return nil, fmt.Errorf("unknown payout %q", id)
 }
 
+// AllPayouts lists every payout ever reserved, oldest first; the vault watchdog reconciles against it.
+func (s *State) AllPayouts() []Payout {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Payout, 0, len(s.Payouts))
+	for _, p := range s.Payouts {
+		out = append(out, *p)
+	}
+	return out
+}
+
 func (s *State) PendingPayouts() []Payout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,6 +196,10 @@ func (b *Broker) payoutInfo(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), payoutRPCTimeout)
 	defer cancel()
 	writeJSON(w, http.StatusOK, b.vault.Info(ctx))
+}
+
+func (b *Broker) listPayouts(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"payouts": b.state.AllPayouts()})
 }
 
 func (b *Broker) clientRebate(w http.ResponseWriter, r *http.Request) {
