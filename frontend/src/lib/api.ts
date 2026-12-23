@@ -15,6 +15,7 @@ import {
   VaultInfo,
   WebhooksResponse,
 } from '../types';
+import { getOperatorToken, reportLocked } from './operator';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
 
@@ -29,10 +30,20 @@ export class ApiError extends Error {
   }
 }
 
+/** Every call carries the operator token; a refused one locks the page again. */
+async function simFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  const token = getOperatorToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const res = await fetch(apiUrl(path), { ...init, headers });
+  if (res.status === 401) reportLocked();
+  return res;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(apiUrl(path), init);
+    res = await simFetch(path, init);
   } catch {
     throw new ApiError('broker-sim unreachable', 'NETWORK');
   }
@@ -49,6 +60,8 @@ const postJSON = <T>(path: string, data?: unknown) =>
   });
 
 export const api = {
+  config: () => request<SimConfig>('/sim/config'),
+
   quotes: () => request<Quote[]>('/sim/quotes'),
 
   candles: (symbol: string, tf: string, limit = 300) =>
@@ -94,13 +107,13 @@ export const api = {
   resendTrade: (ticket: string) => postJSON<{ trade: Trade; webhook: PushResult }>(`/sim/trades/${ticket}/resend`),
 
   async getState(): Promise<SimulatorState> {
-    const res = await fetch(apiUrl('/sim/state'));
+    const res = await simFetch('/sim/state');
     if (!res.ok) throw new Error(`Failed to load state: ${res.statusText}`);
     return res.json();
   },
 
   async seed(): Promise<any> {
-    const res = await fetch(apiUrl('/sim/seed'), { method: 'POST' });
+    const res = await simFetch('/sim/seed', { method: 'POST' });
     if (!res.ok) throw new Error('Failed to seed simulator data');
     return res.json();
   },
@@ -114,7 +127,7 @@ export const api = {
     open_account?: 'USD' | 'USC' | '';
     push?: boolean;
   }): Promise<any> {
-    const res = await fetch(apiUrl('/sim/clients'), {
+    const res = await simFetch('/sim/clients', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -132,7 +145,7 @@ export const api = {
     currency?: string;
     push?: boolean;
   }): Promise<any> {
-    const res = await fetch(apiUrl('/sim/accounts'), {
+    const res = await simFetch('/sim/accounts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -153,7 +166,7 @@ export const api = {
     symbol?: string;
     drop_webhook?: boolean;
   }): Promise<{ trades: any[]; webhook?: PushResult }> {
-    const res = await fetch(apiUrl('/sim/trades'), {
+    const res = await simFetch('/sim/trades', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -171,7 +184,7 @@ export const api = {
     reason?: string;
     statement_date?: string;
   }): Promise<any> {
-    const res = await fetch(apiUrl('/sim/clawbacks'), {
+    const res = await simFetch('/sim/clawbacks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -184,14 +197,14 @@ export const api = {
   },
 
   async pushAll(): Promise<{ events: number; webhooks: PushResult[] }> {
-    const res = await fetch(apiUrl('/sim/push-all'), { method: 'POST' });
+    const res = await simFetch('/sim/push-all', { method: 'POST' });
     if (!res.ok) throw new Error('Failed to push all pending items');
     return res.json();
   },
 
   async getStatement(date?: string): Promise<any> {
     const d = date || new Date().toISOString().slice(0, 10);
-    const res = await fetch(apiUrl(`/sim/statements?date=${encodeURIComponent(d)}`));
+    const res = await simFetch(`/sim/statements?date=${encodeURIComponent(d)}`);
     if (!res.ok) throw new Error(`Failed to fetch statement for ${d}`);
     return res.json();
   },

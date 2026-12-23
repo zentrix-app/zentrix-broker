@@ -31,6 +31,8 @@ type Broker struct {
 	market         *Market
 	log            *deliveryLog
 	vault          *vaultClient // nil unless SIM_PAYOUT_* is set
+	adminToken     string       // opens /sim/*; empty closes it
+	openControls   bool         // local machine only: /sim/* needs no token
 }
 
 // rebatePerLotUSD is what the simulated broker pays per closed lot (spec example).
@@ -41,6 +43,18 @@ func (b *Broker) Register(mux *http.ServeMux) {
 		b.market = NewMarket(b.now)
 	}
 	b.deliveries()
+
+	// Pull direction: Zentrix fetches the daily statement.
+	mux.HandleFunc("GET /statements", b.statement)
+	mux.HandleFunc("GET /health", b.health)
+
+	// Every /sim/ route sits behind the operator token, so a new one cannot be left open.
+	controls := http.NewServeMux()
+	b.registerControls(controls)
+	mux.Handle("/sim/", b.requireOperator(controls))
+}
+
+func (b *Broker) registerControls(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sim/config", b.getConfig)
 	mux.HandleFunc("PUT /sim/config", b.putConfig)
 	mux.HandleFunc("GET /sim/webhooks", b.listWebhooks)
@@ -58,11 +72,7 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /sim/clients/{id}/wallet", b.putWallet)
 	mux.HandleFunc("POST /sim/clients/{id}/payouts", b.createPayout)
 
-	// Pull direction: Zentrix fetches the daily statement.
-	mux.HandleFunc("GET /statements", b.statement)
-	mux.HandleFunc("GET /health", b.health)
-
-	// Simulator controls (local only, no auth).
+	// Simulator controls.
 	mux.HandleFunc("GET /sim/state", b.getState)
 	mux.HandleFunc("GET /sim/statements", b.simStatement)
 	mux.HandleFunc("POST /sim/seed", b.seed)
@@ -669,7 +679,7 @@ func (b *Broker) getState(w http.ResponseWriter, _ *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(raw, &out)
 	}
-	// Unauthenticated: never hand out full inbox addresses.
+	// Never hand out full inbox addresses.
 	clients := map[string]Client{}
 	for id, c := range b.state.Clients {
 		clients[id] = c.masked()

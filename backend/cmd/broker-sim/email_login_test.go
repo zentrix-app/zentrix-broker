@@ -230,7 +230,7 @@ func TestResendRequest(t *testing.T) {
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
-	send := resendSender(srv.Client(), srv.URL, "key", "Zentrix <a@b.c>")
+	send := resendSender(srv.Client(), srv.URL, "key", "Zentrix <a@b.c>", nil)
 	if err := send(context.Background(), loginMail{to: "x@y.z", code: "123456"}); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,8 @@ func TestResendRequest(t *testing.T) {
 
 func TestLoginEmailContent(t *testing.T) {
 	at := time.Date(2026, 12, 23, 16, 55, 0, 0, time.UTC)
-	htmlBody, textBody := renderLoginEmail(loginMail{to: "a&b@c.vn", code: "012345", device: "Chrome trên macOS", ip: "203.0.113.7", requested: at})
+	m := renderLoginEmail(loginMail{to: "a&b@c.vn", code: "012345", device: "Chrome trên macOS", ip: "203.0.113.7", requested: at}, nil)
+	htmlBody, textBody := m.html, m.text
 	for name, body := range map[string]string{"html": htmlBody, "text": textBody} {
 		for _, want := range []string{"012345", "23:55, 23/12/2026", "00:05, 24/12/2026", "Chrome trên macOS", "203.0.113.7"} {
 			if !strings.Contains(body, want) {
@@ -300,5 +301,92 @@ func TestCodeMailSaysWhoAsked(t *testing.T) {
 	resp.Body.Close()
 	if m := h.code(t); m.device != "Chrome trên Windows" || m.ip != "203.0.113.7" || !m.requested.Equal(h.clock) {
 		t.Fatalf("mail %+v", m)
+	}
+}
+
+// emailAdminStub plays zentrix-backend-go and Resend, which refuses the sender in badFrom.
+func emailAdminStub(t *testing.T, choice, badFrom string) (send codeSender, mails *[]map[string]any, logs *[]map[string]string) {
+	t.Helper()
+	mails, logs = &[]map[string]any{}, &[]map[string]string{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/notifications/service/templates/LOGIN_CODE", func(w http.ResponseWriter, r *http.Request) {
+		if choice == "" || r.Header.Get("Authorization") != "Bearer tok" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":` + choice + `}`))
+	})
+	mux.HandleFunc("POST /api/v1/notifications/service/logs", func(_ http.ResponseWriter, r *http.Request) {
+		var l map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&l)
+		*logs = append(*logs, l)
+	})
+	mux.HandleFunc("POST /emails", func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		if badFrom != "" && strings.Contains(m["from"].(string), badFrom) {
+			http.Error(w, "domain is not verified", http.StatusForbidden)
+			return
+		}
+		*mails = append(*mails, m)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	admin, err := newEmailAdmin(srv.URL, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resendSender(srv.Client(), srv.URL+"/emails", "key", "Zentrix <env@z.test>", admin), mails, logs
+}
+
+func TestLoginEmailFollowsAdmin(t *testing.T) {
+	m := loginMail{to: "a@b.vn", code: "735291", device: "Chrome trên macOS", ip: "203.0.113.7", requested: time.Now()}
+	const custom = `{"content":{"subject":"Code {{code}}","title":"<b>Hi</b>","body":"Từ {{ ip }}\\nDòng 2","note":""},"from_name":"Zentrix VN","from_email":"new@z.test"}`
+
+	send, mails, logs := emailAdminStub(t, custom, "")
+	if err := send(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	got := (*mails)[0]
+	body := got["html"].(string)
+	if got["subject"] != "Code 735291" || got["from"] != `"Zentrix VN" <new@z.test>` ||
+		!strings.Contains(body, "&lt;b&gt;Hi&lt;/b&gt;") || !strings.Contains(body, "Từ 203.0.113.7") || !strings.Contains(body, ">735291<") {
+		t.Fatalf("mail %v", got)
+	}
+	l := (*logs)[0]
+	if l["status"] != statusSent || l["from_email"] != "new@z.test" || l["subject"] != "Code "+maskedCode {
+		t.Fatalf("log %v", l)
+	}
+
+	send, mails, logs = emailAdminStub(t, custom, "new@z.test")
+	if err := send(context.Background(), m); err != nil || (*mails)[0]["from"] != "Zentrix <env@z.test>" {
+		t.Fatalf("a refused sender must fall back: %v %v", err, *mails)
+	}
+	if l := (*logs)[0]; l["status"] != statusSent || l["from_email"] != "env@z.test" || !strings.Contains(l["error"], "not verified") {
+		t.Fatalf("log %v", l)
+	}
+
+	send, mails, logs = emailAdminStub(t, "", "")
+	if err := send(context.Background(), m); err != nil || (*mails)[0]["subject"] != "Mã đăng nhập Zentrix: 735291" {
+		t.Fatalf("without the backend the built-in email is used: %v %v", err, *mails)
+	}
+
+	send, _, logs = emailAdminStub(t, `{}`, "env@z.test")
+	if err := send(context.Background(), m); err == nil || (*logs)[0]["status"] != statusFailed {
+		t.Fatalf("a failed send must be reported: %v %v", err, *logs)
+	}
+	if raw, _ := json.Marshal(*logs); strings.Contains(string(raw), "735291") {
+		t.Fatal("the code reached the history")
+	}
+}
+
+func TestEmailAdminConfig(t *testing.T) {
+	for _, c := range []struct {
+		base, token string
+		ok          bool
+	}{{"", "", true}, {"https://api.z.test", "t", true}, {"http://127.0.0.1:8080", "t", true}, {"http://api.z.test", "t", false}, {"https://api.z.test", "", false}, {"", "t", false}} {
+		if _, err := newEmailAdmin(c.base, c.token); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c, err)
+		}
 	}
 }

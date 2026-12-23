@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -47,36 +48,61 @@ type pendingLogin struct {
 	expires  time.Time
 }
 
-// resendSender sends codes through the Resend HTTP API.
-func resendSender(client *http.Client, endpoint, apiKey, from string) codeSender {
+// resendError is a refusal by the Resend API.
+type resendError struct {
+	status int
+	detail string
+}
+
+func (e *resendError) Error() string {
+	return fmt.Sprintf("resend returned %d: %s", e.status, e.detail)
+}
+
+// refused reports that Resend did not accept the email because of its content or sender.
+func refused(err error) bool {
+	var e *resendError
+	return errors.As(err, &e) && (e.status == http.StatusBadRequest || e.status == http.StatusForbidden || e.status == http.StatusUnprocessableEntity)
+}
+
+// resendSender sends codes through the Resend HTTP API with the text and sender admins chose, if any.
+func resendSender(client *http.Client, endpoint, apiKey, from string, admin *emailAdmin) codeSender {
 	return func(ctx context.Context, m loginMail) error {
-		htmlBody, textBody := renderLoginEmail(m)
-		body, err := json.Marshal(map[string]any{
-			"from": from, "to": []string{m.to},
-			"subject": "Mã đăng nhập Zentrix: " + m.code,
-			"text":    textBody,
-			"html":    htmlBody,
-		})
-		if err != nil {
-			return err
+		choice := admin.choice(ctx)
+		mail := renderLoginEmail(m, choice.Content)
+		used, note := choice.senderFrom(from), ""
+		err := postResend(ctx, client, endpoint, apiKey, used, m.to, mail)
+		if used != from && refused(err) {
+			// A sender that Resend refuses must not lock everyone out.
+			note = "Địa chỉ gửi đã cài bị từ chối, đã dùng địa chỉ mặc định: " + err.Error()
+			used = from
+			err = postResend(ctx, client, endpoint, apiKey, used, m.to, mail)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
-			return fmt.Errorf("resend returned %s: %s", resp.Status, msg)
-		}
-		return nil
+		admin.report(ctx, m, mail.logSubject, used, note, err)
+		return err
 	}
+}
+
+func postResend(ctx context.Context, client *http.Client, endpoint, apiKey, from, to string, m renderedMail) error {
+	body, err := json.Marshal(map[string]any{"from": from, "to": []string{to}, "subject": m.subject, "text": m.text, "html": m.html})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return &resendError{status: resp.StatusCode, detail: string(msg)}
+	}
+	return nil
 }
 
 // allowCode applies the limits to every email, known or not, so they reveal nothing. Needs mu.

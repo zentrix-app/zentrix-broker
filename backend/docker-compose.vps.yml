@@ -10,6 +10,9 @@ services:
         required: false
     environment:
       SIM_STATE_FILE: /app/data/.sim-state.json
+      # Opens /sim/*; the deploy stops here when it is missing instead of starting without it.
+      SIM_ADMIN_TOKEN: ${SIM_ADMIN_TOKEN:?set SIM_ADMIN_TOKEN, at least 32 characters}
+      SIM_INSECURE_LOGIN: "false"
       # The simulator never needs the key that .env holds for broker-svc.
       DATA_ENCRYPTION_KEY: ""
       STAG_DATA_ENCRYPTION_KEY: ""

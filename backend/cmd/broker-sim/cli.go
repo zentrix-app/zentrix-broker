@@ -60,6 +60,8 @@ func setup(args []string) error {
 		`SIM_WEBHOOK_SECRET="` + secret + `"`,
 		`SIM_STATEMENT_TOKEN="` + token + `"`,
 		`SIM_BROKER_CODE="sim"`,
+		"# Opens /sim/* and the web terminal",
+		`SIM_ADMIN_TOKEN="` + keep("SIM_ADMIN_TOKEN", func() string { return randomHex(24) }) + `"`,
 		"# Sign-in codes by email (resend.com); without a key sign-in is off unless SIM_INSECURE_LOGIN is \"true\"",
 		`RESEND_API_KEY="` + vals["RESEND_API_KEY"] + `"`,
 		`RESEND_FROM="` + keep("RESEND_FROM", func() string { return "Zentrix <onboarding@resend.dev>" }) + `"`,

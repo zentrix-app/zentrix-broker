@@ -66,7 +66,11 @@ func serve() error {
 	if len(secret) < 32 || token == "" {
 		return errors.New("SIM_WEBHOOK_SECRET (>= 32 chars) and SIM_STATEMENT_TOKEN are required: run `make sim-setup` and load .sim.env")
 	}
-	// The control API has no auth, so never listen beyond this machine.
+	adminToken := os.Getenv("SIM_ADMIN_TOKEN")
+	if err := checkAdminToken(adminToken); err != nil {
+		return err
+	}
+	// Only a proxy on this machine may reach the simulator.
 	if host, _, err := net.SplitHostPort(addr); err != nil || !(host == "127.0.0.1" || host == "localhost" || host == "::1") {
 		return fmt.Errorf("SIM_ADDR must be a loopback address, got %q", addr)
 	}
@@ -86,16 +90,25 @@ func serve() error {
 		return err
 	}
 	idp.insecurePicker = os.Getenv("SIM_INSECURE_LOGIN") == "true"
+	admin, err := newEmailAdmin(os.Getenv("EMAIL_ADMIN_URL"), os.Getenv("EMAIL_SERVICE_TOKEN"))
+	if err != nil {
+		return err
+	}
 	if key := os.Getenv("RESEND_API_KEY"); key != "" {
-		idp.sendCode = resendSender(&http.Client{Timeout: 15 * time.Second}, resendURL, key, env("RESEND_FROM", "Zentrix <onboarding@resend.dev>"))
+		idp.sendCode = resendSender(&http.Client{Timeout: 15 * time.Second}, resendURL, key, env("RESEND_FROM", "Zentrix <onboarding@resend.dev>"), admin)
 	}
 	switch {
 	case idp.insecurePicker:
-		log.Print("WARNING: SIM_INSECURE_LOGIN=true, anyone can sign in as any client; never use it on a public host")
+		log.Print("WARNING: SIM_INSECURE_LOGIN=true, anyone can sign in as any client and control /sim/*; never use it on a public host")
 	case idp.sendCode == nil:
 		log.Print("sign-in is off: set RESEND_API_KEY to email codes, or SIM_INSECURE_LOGIN=true for local scripts")
 	}
+	if adminToken == "" && !idp.insecurePicker {
+		log.Print("/sim/* is off: set SIM_ADMIN_TOKEN (>= 32 characters)")
+	}
 	broker := &Broker{
+		adminToken:     adminToken,
+		openControls:   idp.insecurePicker && adminToken == "",
 		state:          state,
 		webhookURL:     env("SIM_WEBHOOK_URL", "http://localhost:8082/api/v1/brokers/webhooks/sim"),
 		webhookSecret:  []byte(secret),

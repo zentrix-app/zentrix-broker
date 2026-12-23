@@ -72,8 +72,8 @@ sequenceDiagram
 
 - **Backend (`backend/`)**:
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), partner listing (`GET /api/v1/brokers/:broker/partners`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
-  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` unauthenticated preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
-    - **Security note**: `/sim/*` has no built-in auth and `broker-sim` only binds to loopback; when proxied through `broker-origin.zentrix.cash` (`network_mode: host`), keep Cloudflare Access / Tunnel enabled to restrict access.
+  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
+    - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the web terminal asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
 - **Frontend (`frontend/`)**:
   - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
 
@@ -156,6 +156,9 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
 | `RESEND_API_KEY` | Resend key that emails the 6-digit sign-in code; without it nobody can sign in |
 | `RESEND_FROM` | Sender, e.g. `Zentrix <no-reply@zentrix.cash>`. The domain must be verified at Resend; the default `onboarding@resend.dev` only reaches the Resend account owner |
+| `EMAIL_ADMIN_URL` | Backend address on the same VPS, `http://127.0.0.1:8000`. The public address answers `404` on this API. Sign-in emails then use the text and sender set on the admin Email page and appear in its history. Empty, or backend down: built-in text |
+| `EMAIL_SERVICE_TOKEN` | Same value as on the backend, at least 32 characters. Set it together with `EMAIL_ADMIN_URL` or leave both empty |
+| `SIM_ADMIN_TOKEN` | Opens `/sim/*` and the web terminal, at least 32 characters. vault-watchdog uses it too, to read the payout ledger. The VPS deploy stops without it |
 | `SIM_INSECURE_LOGIN` | `true` brings back the client picker and `login_hint` (used by `broker-sim login`) without a code. Local machine only |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
 

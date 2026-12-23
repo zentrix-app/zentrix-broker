@@ -68,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 	h.idp = idp
 	h.broker = &Broker{
 		state: h.state, webhookURL: h.zentrix.URL, webhookSecret: secret,
-		statementToken: "tok", http: h.zentrix.Client(), now: time.Now,
+		statementToken: "tok", openControls: true, http: h.zentrix.Client(), now: time.Now,
 	}
 	idp.Register(mux)
 	h.broker.Register(mux)

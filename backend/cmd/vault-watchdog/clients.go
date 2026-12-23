@@ -171,11 +171,12 @@ func (c *ethChain) call(ctx context.Context, to common.Address, out any, method 
 // httpLedger merges {"payouts":[...]} from every paying service.
 type httpLedger struct {
 	urls   []string
+	token  string // broker-sim's operator token, sent to this machine only
 	client *http.Client
 }
 
-func newHTTPLedger(urls []string) *httpLedger {
-	l := &httpLedger{client: &http.Client{Timeout: 15 * time.Second}}
+func newHTTPLedger(urls []string, token string) *httpLedger {
+	l := &httpLedger{token: token, client: &http.Client{Timeout: 15 * time.Second}}
 	for _, u := range urls {
 		if u = strings.TrimSpace(u); u != "" {
 			l.urls = append(l.urls, u)
@@ -190,6 +191,9 @@ func (l *httpLedger) Payouts(ctx context.Context) (map[common.Hash]LedgerPayout,
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, err
+		}
+		if host := req.URL.Hostname(); l.token != "" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+			req.Header.Set("Authorization", "Bearer "+l.token)
 		}
 		resp, err := l.client.Do(req)
 		if err != nil {

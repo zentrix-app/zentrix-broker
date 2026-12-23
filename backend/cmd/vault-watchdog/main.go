@@ -45,7 +45,7 @@ func main() {
 	limit := decimal.RequireFromString(env("WATCHDOG_HOURLY_LIMIT", "300"))
 	w := &Watchdog{
 		chain:         chain,
-		ledger:        newHTTPLedger(strings.Split(env("WATCHDOG_LEDGER_URLS", "http://127.0.0.1:9100/sim/payouts"), ",")),
+		ledger:        newHTTPLedger(strings.Split(env("WATCHDOG_LEDGER_URLS", "http://127.0.0.1:9100/sim/payouts"), ","), os.Getenv("SIM_ADMIN_TOKEN")),
 		alert:         alert,
 		decimals:      chain.decimals,
 		volumeLimit:   limit.Shift(chain.decimals).BigInt(),
