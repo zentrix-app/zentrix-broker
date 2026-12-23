@@ -85,6 +85,16 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	idp.insecurePicker = os.Getenv("SIM_INSECURE_LOGIN") == "true"
+	if key := os.Getenv("RESEND_API_KEY"); key != "" {
+		idp.sendCode = resendSender(&http.Client{Timeout: 15 * time.Second}, resendURL, key, env("RESEND_FROM", "Zentrix <onboarding@resend.dev>"))
+	}
+	switch {
+	case idp.insecurePicker:
+		log.Print("WARNING: SIM_INSECURE_LOGIN=true, anyone can sign in as any client; never use it on a public host")
+	case idp.sendCode == nil:
+		log.Print("sign-in is off: set RESEND_API_KEY to email codes, or SIM_INSECURE_LOGIN=true for local scripts")
+	}
 	broker := &Broker{
 		state:          state,
 		webhookURL:     env("SIM_WEBHOOK_URL", "http://localhost:8082/api/v1/brokers/webhooks/sim"),
@@ -140,7 +150,7 @@ func serve() error {
 
 // login signs a broker client in to auth-svc without a browser: it runs the
 // same Authorization Code + PKCE flow the frontend would, using login_hint to
-// skip the picker, and prints the Zentrix tokens.
+// skip the picker (needs SIM_INSECURE_LOGIN=true), and prints the Zentrix tokens.
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	authURL := fs.String("auth", env("SIM_AUTH_URL", "http://localhost:8080"), "auth-svc base URL")

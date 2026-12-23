@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -163,6 +164,16 @@ func (s *State) Client(id string) (*Client, bool) {
 	}
 	cp := *c
 	return &cp, true
+}
+
+// ClientByEmail finds the client that signs in with email (lower case).
+func (s *State) ClientByEmail(email string) (Client, bool) {
+	for _, c := range s.ClientList() {
+		if strings.EqualFold(c.Email, email) {
+			return c, true
+		}
+	}
+	return Client{}, false
 }
 
 func (s *State) ClientList() []Client {

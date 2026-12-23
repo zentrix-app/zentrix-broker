@@ -204,9 +204,20 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	if req.Name == "" {
 		req.Name = req.Email
 	}
+	// This API has no auth and the email receives sign-in codes, so it can never be moved to another inbox here.
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if old, exists := b.state.Client(req.ClientID); exists {
+		if email != old.Email && email != maskEmail(old.Email) {
+			return nil, fmt.Errorf("the email of an existing client cannot be changed")
+		}
+		email = old.Email
+	}
+	if owner, taken := b.state.ClientByEmail(email); taken && owner.ClientID != req.ClientID {
+		return nil, fmt.Errorf("email is already used by another client")
+	}
 	verified := req.EmailVerified == nil || *req.EmailVerified
 	client, err := b.state.UpsertClient(Client{
-		ClientID: req.ClientID, Email: strings.ToLower(req.Email), EmailVerified: verified,
+		ClientID: req.ClientID, Email: email, EmailVerified: verified,
 		Name: req.Name, IsPartner: req.IsPartner, PartnerCode: req.PartnerCode,
 	})
 	if err != nil {
@@ -214,7 +225,7 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	}
 
 	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, client.upsert())}
-	out := map[string]any{"client": client}
+	out := map[string]any{"client": client.masked()}
 	if req.OpenAccount != "" {
 		acc, err := b.state.OpenAccount(client.ClientID, brokerv1.PlatformMT5, strings.ToUpper(req.OpenAccount))
 		if err != nil {
@@ -653,7 +664,37 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) getState(w http.ResponseWriter, _ *http.Request) {
 	b.state.mu.Lock()
 	defer b.state.mu.Unlock()
-	writeJSON(w, http.StatusOK, b.state)
+	raw, err := json.Marshal(b.state)
+	var out map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	// Unauthenticated: never hand out full inbox addresses.
+	clients := map[string]Client{}
+	for id, c := range b.state.Clients {
+		clients[id] = c.masked()
+	}
+	if err == nil {
+		out["clients"], err = json.Marshal(clients)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (c Client) masked() Client {
+	c.Email = maskEmail(c.Email)
+	return c
+}
+
+func maskEmail(email string) string {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || len(local) < 3 {
+		return "***@" + domain
+	}
+	return local[:1] + "***" + local[len(local)-1:] + "@" + domain
 }
 
 func (b *Broker) health(w http.ResponseWriter, _ *http.Request) {

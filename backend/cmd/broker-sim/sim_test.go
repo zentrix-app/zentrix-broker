@@ -28,6 +28,7 @@ type harness struct {
 	received []brokerv1.WebhookEnvelope
 	state    *State
 	broker   *Broker
+	idp      *IdP
 }
 
 func newHarness(t *testing.T) *harness {
@@ -63,6 +64,8 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	idp.insecurePicker = true // email sign-in has its own tests
+	h.idp = idp
 	h.broker = &Broker{
 		state: h.state, webhookURL: h.zentrix.URL, webhookSecret: secret,
 		statementToken: "tok", http: h.zentrix.Client(), now: time.Now,

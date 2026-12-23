@@ -154,6 +154,9 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 | `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
 | `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with **only** `RELAYER_ROLE` on that vault and some tBNB for gas; never the admin/deployer key |
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
+| `RESEND_API_KEY` | Resend key that emails the 6-digit sign-in code; without it nobody can sign in |
+| `RESEND_FROM` | Sender, e.g. `Zentrix <no-reply@zentrix.cash>`. The domain must be verified at Resend; the default `onboarding@resend.dev` only reaches the Resend account owner |
+| `SIM_INSECURE_LOGIN` | `true` brings back the client picker and `login_hint` (used by `broker-sim login`) without a code. Local machine only |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
 
 ### Vault watchdog
