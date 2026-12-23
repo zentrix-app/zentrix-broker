@@ -614,18 +614,30 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
 
-// seed creates the spec's example, each with a USD account: Minh is the
-// broker's partner (the future F0); Lan (future F1) and Hùng (future F2) are
-// plain clients, their tier comes from referral codes inside Zentrix.
+// seed creates the spec's example, each with a USD account: sim-minh is the
+// broker's partner (the future F0); sim-lan (future F1), sim-hung and sim-mai (future F2)
+// are plain clients, their tier comes from referral codes inside Zentrix.
+// Emails are real inboxes so OTP mail arrives; seeding again updates old emails and names.
 func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 	people := []clientRequest{
-		{ClientID: "sim-minh", Email: "minh@sim.local", Name: "Nguyễn Văn Minh", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
-		{ClientID: "sim-lan", Email: "lan@sim.local", Name: "Trần Thị Lan", OpenAccount: "USD"},
-		{ClientID: "sim-hung", Email: "hung@sim.local", Name: "Trần Văn Hùng", OpenAccount: "USD"},
+		{ClientID: "sim-minh", Email: "vanthang23032001@gmail.com", Name: "vanthang23032001", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
+		{ClientID: "sim-lan", Email: "lqdat57@gmail.com", Name: "lqdat57", OpenAccount: "USD"},
+		{ClientID: "sim-hung", Email: "tramon110101@gmail.com", Name: "tramon110101", OpenAccount: "USD"},
+		{ClientID: "sim-mai", Email: "vanthang231101@gmail.com", Name: "vanthang231101", OpenAccount: "USD"},
 	}
 	var out []map[string]any
+	updated := []string{}
 	for _, p := range people {
-		if _, exists := b.state.Client(p.ClientID); exists {
+		if old, exists := b.state.Client(p.ClientID); exists {
+			if old.Email == p.Email && old.Name == p.Name {
+				continue
+			}
+			old.Email, old.Name = p.Email, p.Name
+			if _, err := b.state.UpsertClient(*old); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			updated = append(updated, p.ClientID)
 			continue
 		}
 		res, err := b.addClient(withSource(r.Context(), "seed"), p)
@@ -635,7 +647,7 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, res)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"created": out})
+	writeJSON(w, http.StatusOK, map[string]any{"created": out, "updated": updated})
 }
 
 func (b *Broker) getState(w http.ResponseWriter, _ *http.Request) {

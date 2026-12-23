@@ -40,10 +40,10 @@ func TestWebhookLogRecordsEveryPathNewestFirst(t *testing.T) {
 	h.post(t, "/sim/trades/"+ticket+"/resend", nil)
 
 	log := h.webhooks(t).Deliveries
-	if len(log) != 5 {
-		t.Fatalf("deliveries %d, want 3 seed + drop + resend", len(log))
+	if len(log) != 6 {
+		t.Fatalf("deliveries %d, want 4 seed + drop + resend", len(log))
 	}
-	resend, dropped, seed := log[0], log[1], log[4]
+	resend, dropped, seed := log[0], log[1], log[5]
 	if resend.Source != "resend" || resend.Outcome != DeliveryOK || resend.Status != http.StatusOK || resend.Signature == "" || len(resend.Tickets) != 1 || resend.Tickets[0] != ticket {
 		t.Fatalf("resend entry %+v", resend)
 	}
