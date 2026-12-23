@@ -46,7 +46,7 @@ func newBackfillPuller(t *testing.T, srv *statementServer, now *time.Time) (*Sta
 	t.Cleanup(ts.Close)
 	p, store, _ := newTestProcessor()
 	puller := &StatementPuller{
-		Sources:     map[string]StatementSource{"exness": {Code: "exness", TenantID: exness, URL: ts.URL, Token: "tok"}},
+		Sources:     staticSources{"exness": {Code: "exness", TenantID: exness, URL: ts.URL, Token: "tok"}},
 		Fetcher:     HTTPFetcher{Client: ts.Client()},
 		Processor:   p,
 		PullHourUTC: 2,

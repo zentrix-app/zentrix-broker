@@ -61,3 +61,17 @@ func TestParseStatementSourcesAndTenants(t *testing.T) {
 		t.Fatalf("tenants %v, err %v", tenants, err)
 	}
 }
+
+func TestRefreshIntervalAndLocalEnv(t *testing.T) {
+	if d, err := ParseRefreshInterval(""); err != nil || d != defaultConnectionRefresh {
+		t.Fatalf("default: %v %v", d, err)
+	}
+	for _, bad := range []string{"30", "0s", "-1s", "1h", "x"} {
+		if _, err := ParseRefreshInterval(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if IsLocalEnv("") || IsLocalEnv("production") || IsLocalEnv("staging") || !IsLocalEnv("Development") || !IsLocalEnv("local") {
+		t.Fatal("only an explicit local or development env is local")
+	}
+}

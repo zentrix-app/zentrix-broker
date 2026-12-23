@@ -29,6 +29,15 @@ type StatementSource struct {
 	TenantID uuid.UUID
 	URL      string
 	Token    string
+	// Guarded marks a URL typed into the admin UI: it is fetched only through HTTPFetcher.Guarded.
+	Guarded bool
+}
+
+// StatementSources is the live set of brokers statements can be pulled from.
+type StatementSources interface {
+	// Statement returns ErrUnknownSource or ErrBrokerDisabled when the broker cannot be pulled.
+	Statement(code string) (StatementSource, error)
+	Statements() map[string]StatementSource
 }
 
 // Fetcher downloads one day's statement.
@@ -39,11 +48,16 @@ type Fetcher interface {
 // HTTPFetcher fetches statements in the Zentrix contract format.
 type HTTPFetcher struct {
 	Client *http.Client
+	// Guarded fetches sources marked Guarded; see NewGuardedClient.
+	Guarded *http.Client
 }
 
 func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string) (*entity.Statement, error) {
 	u, err := url.Parse(src.URL)
 	if err != nil {
+		return nil, err
+	}
+	if err := ValidateGuardedURL(u, true); err != nil {
 		return nil, err
 	}
 	q := u.Query()
@@ -58,8 +72,13 @@ func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string
 	req.Header.Set("Accept", "application/json")
 
 	client := f.Client
-	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+	if src.Guarded {
+		if f.Guarded == nil {
+			return nil, errors.New("no guarded http client configured")
+		}
+		client = f.Guarded
+	} else if client == nil {
+		client = newPlainClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -84,24 +103,33 @@ func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string
 
 // StatementPuller pulls each recent day still missing a processed statement after PullHourUTC; re-pulls are idempotent.
 type StatementPuller struct {
-	Sources     map[string]StatementSource
+	Sources     StatementSources
 	Fetcher     Fetcher
 	Processor   *Processor
 	PullHourUTC int
 	Logger      logger.Logger
-	now         func() time.Time
+	// AutoPull reports whether the scheduled pull may run for a tenant; nil means always. Manual pulls ignore it.
+	AutoPull func(ctx context.Context, tenantID uuid.UUID) (bool, error)
+	now      func() time.Time
 }
 
-var ErrUnknownSource = errors.New("no statement source configured for this broker")
+var (
+	ErrUnknownSource  = errors.New("no statement source configured for this broker")
+	ErrBrokerDisabled = errors.New("broker connection is disabled")
+	ErrBrokerChanged  = errors.New("broker was moved to another tenant, retry")
+)
 
-// PullNow pulls one broker's statement for date (YYYY-MM-DD).
-func (p *StatementPuller) PullNow(ctx context.Context, code, date string) (*Result, error) {
-	src, ok := p.Sources[code]
-	if !ok {
-		return nil, ErrUnknownSource
+// PullNow pulls one broker's statement for date (YYYY-MM-DD). tenantID is the tenant the caller was authorised for.
+func (p *StatementPuller) PullNow(ctx context.Context, tenantID uuid.UUID, code, date string, hooks ...CommitHook) (*Result, error) {
+	src, err := p.Sources.Statement(code)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := time.Parse(time.DateOnly, date); err != nil {
-		return nil, fmt.Errorf("%w: date must be YYYY-MM-DD", ErrInvalidEnvelope)
+	if src.TenantID != tenantID {
+		return nil, ErrBrokerChanged
+	}
+	if _, err := entity.ParseStatementDate(date); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
 	}
 	st, err := p.Fetcher.Fetch(ctx, src, date)
 	if err != nil {
@@ -111,15 +139,12 @@ func (p *StatementPuller) PullNow(ctx context.Context, code, date string) (*Resu
 		}, err)
 		return nil, infra(fmt.Errorf("pull %s statement %s: %w", code, date, err))
 	}
-	return p.Processor.ProcessStatement(ctx, src.TenantID, st, entity.StatementSourcePull)
+	return p.Processor.ProcessStatement(ctx, src.TenantID, st, entity.StatementSourcePull, hooks...)
 }
 
 // Run checks every few minutes and pulls each source once per day after
 // PullHourUTC. A failed pull is retried on the next tick.
 func (p *StatementPuller) Run(ctx context.Context, tick time.Duration) {
-	if len(p.Sources) == 0 {
-		return
-	}
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	for {
@@ -140,9 +165,12 @@ func (p *StatementPuller) RunOnce(ctx context.Context) {
 	}
 	yesterday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
 
-	for code, src := range p.Sources {
+	for code, src := range p.Sources.Statements() {
+		if !p.autoPullAllowed(ctx, code, src.TenantID) {
+			continue
+		}
 		for _, date := range p.missingDates(ctx, code, src, yesterday) {
-			res, err := p.PullNow(ctx, code, date)
+			res, err := p.PullNow(ctx, src.TenantID, code, date)
 			if err != nil {
 				if p.Logger != nil {
 					p.Logger.Error("statement pull failed, will retry", logger.String("broker", code), logger.String("date", date), logger.Error(err))
@@ -155,6 +183,18 @@ func (p *StatementPuller) RunOnce(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// autoPullAllowed skips the source for this tick when the flag cannot be read; the next tick retries.
+func (p *StatementPuller) autoPullAllowed(ctx context.Context, code string, tenantID uuid.UUID) bool {
+	if p.AutoPull == nil {
+		return true
+	}
+	on, err := p.AutoPull(ctx, tenantID)
+	if err != nil && p.Logger != nil {
+		p.Logger.Error("statement_auto_pull flag unavailable, pull postponed", logger.String("broker", code), logger.Error(err))
+	}
+	return err == nil && on
 }
 
 // missingDates skips days before the tenant's first recorded statement, so a new tenant starts at yesterday.

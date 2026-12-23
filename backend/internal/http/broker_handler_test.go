@@ -17,7 +17,9 @@ import (
 	"github.com/zentrix-app/zentrix-broker/pkg/core/security/jwttest"
 	"github.com/zentrix-app/zentrix-broker/internal/config"
 	"github.com/zentrix-app/zentrix-broker/internal/entity"
+	"github.com/zentrix-app/zentrix-broker/internal/registry"
 	"github.com/zentrix-app/zentrix-broker/internal/service"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/adminaccess"
 	"github.com/zentrix-app/zentrix-broker/internal/testutil"
 )
 
@@ -44,9 +46,21 @@ func setupTestApp(t *testing.T) *echo.Echo {
 	log := logger.NewZapLogger(logger.InitLogger(logger.LoggerConfig{Level: "info", Stdout: false}))
 	processor := service.NewProcessor(testStore, testPub, log)
 	puller := &service.StatementPuller{Processor: processor}
-	handler := NewBrokerHandler(processor, puller, map[string]uuid.UUID{"exness": exnessTenant, "xm": xmTenant}, log)
+	brokers := registry.New(&config.Config{
+		Webhooks: testWebhooks,
+		Tenants:  map[string]uuid.UUID{"exness": exnessTenant, "xm": xmTenant},
+	}, nil, nil, log)
+	puller.Sources = brokers
+	audit := func(context.Context, adminaccess.Entry) error { return nil }
+	handler := NewBrokerHandler(processor, puller, brokers, audit, log)
 
-	SetupRoutes(e, handler, log, testKeys.Verifier, testWebhooks)
+	superAdmin := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			adminaccess.Set(c, &adminaccess.Access{AdminID: uuid.New(), Role: adminaccess.RoleSuperAdmin})
+			return next(c)
+		}
+	}
+	SetupRoutes(e, handler, log, testKeys.Verifier, brokers, superAdmin)
 	return e
 }
 
@@ -276,5 +290,63 @@ func TestWebhook_PayloadLimit(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if !bytes.Contains(body, []byte("exceeds maximum limit of 25MB")) {
 		t.Errorf("expected error message about 25MB limit, got: %s", string(body))
+	}
+}
+
+func TestAuditKeepsEveryBinding(t *testing.T) {
+	var got []adminaccess.Entry
+	h := &BrokerHandler{audit: func(_ context.Context, e adminaccess.Entry) error { got = append(got, e); return nil }}
+	bindings := make([]service.AccountBinding, 2*maxAuditBindings+1)
+	access := &adminaccess.Access{AdminID: uuid.New()}
+	if err := h.record(context.Background(), access, bindings, adminaccess.Entry{Action: "statement.upload"}, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, e := range got {
+		total += len(e.NewValue.(map[string]any)["bindings"].([]service.AccountBinding))
+	}
+	if len(got) != 3 || total != len(bindings) || got[0].Action != "statement.upload" || got[1].Action != "statement.account_bindings" {
+		t.Fatalf("%d rows hold %d bindings", len(got), total)
+	}
+	if h.record(context.Background(), nil, nil, adminaccess.Entry{}, map[string]any{}) == nil {
+		t.Fatal("no loaded access must fail closed")
+	}
+}
+
+type unreadBody struct{ t *testing.T }
+
+func (b unreadBody) Read([]byte) (int, error) {
+	b.t.Error("the body was read before the role check")
+	return 0, io.EOF
+}
+
+func TestUploadsRequireSuperAdminBeforeReadingTheBody(t *testing.T) {
+	keys := jwttest.NewPair(t)
+	log := logger.NewZapLogger(nil)
+	brokers := registry.New(&config.Config{Tenants: map[string]uuid.UUID{"exness": exnessTenant}}, nil, nil, log)
+	for name, access := range map[string]*adminaccess.Access{
+		"scoped operator":      {Role: "OPERATOR", TenantIDs: []uuid.UUID{exnessTenant}},
+		"all-tenants operator": {Role: "OPERATOR", AllTenants: true},
+		"access not loaded":    nil,
+	} {
+		e := echo.New()
+		load := func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error {
+				if access != nil {
+					adminaccess.Set(c, access)
+				}
+				return next(c)
+			}
+		}
+		// A handler without a processor panics if the guard lets the request through.
+		SetupRoutes(e, NewBrokerHandler(nil, nil, brokers, nil, log), log, keys.Verifier, brokers, load)
+		for _, path := range []string{"/api/v1/brokers/exness/statements", "/api/v1/brokers/reports/csv"} {
+			req := httptest.NewRequest(http.MethodPost, path, unreadBody{t})
+			req.Header.Set("Authorization", "Bearer "+keys.AdminToken(t))
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			if resp := testRequest(e, req); resp.StatusCode != http.StatusForbidden {
+				t.Errorf("%s %s: status %d", name, path, resp.StatusCode)
+			}
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/adminaccess"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/logger"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/response"
 	"github.com/zentrix-app/zentrix-broker/internal/entity"
@@ -19,15 +20,22 @@ import (
 	"github.com/zentrix-app/zentrix-broker/internal/service"
 )
 
+// BrokerDirectory resolves a broker code to its tenant.
+type BrokerDirectory interface {
+	// Tenant also returns disabled brokers, with active false.
+	Tenant(code string) (tenantID uuid.UUID, active, ok bool)
+}
+
 type BrokerHandler struct {
 	processor *service.Processor
 	puller    *service.StatementPuller
-	tenants   map[string]uuid.UUID
+	brokers   BrokerDirectory
+	audit     Auditor
 	logger    logger.Logger
 }
 
-func NewBrokerHandler(processor *service.Processor, puller *service.StatementPuller, tenants map[string]uuid.UUID, log logger.Logger) *BrokerHandler {
-	return &BrokerHandler{processor: processor, puller: puller, tenants: tenants, logger: log}
+func NewBrokerHandler(processor *service.Processor, puller *service.StatementPuller, brokers BrokerDirectory, audit Auditor, log logger.Logger) *BrokerHandler {
+	return &BrokerHandler{processor: processor, puller: puller, brokers: brokers, audit: audit, logger: log}
 }
 
 // HealthCheck handles GET /health
@@ -69,8 +77,9 @@ func (h *BrokerHandler) ListBrokers(c echo.Context) error {
 	if tenantID == "" {
 		tenantID = "00000000-0000-0000-0000-000000005101"
 	}
-	if tID, ok := h.tenants[brokerCode]; ok {
-		tenantID = tID.String()
+	isActive := true
+	if tID, active, ok := h.brokers.Tenant(brokerCode); ok {
+		tenantID, isActive = tID.String(), active
 	}
 	wh := fmt.Sprintf("/api/v1/brokers/webhooks/%s", brokerCode)
 
@@ -80,7 +89,7 @@ func (h *BrokerHandler) ListBrokers(c echo.Context) error {
 			Name:       brokerName,
 			Slug:       brokerCode,
 			WebhookURL: &wh,
-			IsActive:   true,
+			IsActive:   isActive,
 			Wallets:    []string{},
 		},
 	}
@@ -89,7 +98,7 @@ func (h *BrokerHandler) ListBrokers(c echo.Context) error {
 
 // UploadCSVReport handles POST /api/v1/brokers/reports/csv
 // @Summary Upload Broker CSV Report
-// @Description Admin upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).
+// @Description SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).
 // @Tags Brokers
 // @Accept mpfd
 // @Produce json
@@ -100,11 +109,15 @@ func (h *BrokerHandler) ListBrokers(c echo.Context) error {
 // @Failure 503 {object} response.ResponseModel "Database or event bus unavailable, retry"
 // @Security BearerAuth
 // @Failure 401 {object} response.ResponseModel "Admin token required"
+// @Failure 403 {object} response.ResponseModel "Not a SUPER_ADMIN"
 // @Router /brokers/reports/csv [post]
 func (h *BrokerHandler) UploadCSVReport(ctx echo.Context) error {
 	tenantID, err := uuid.Parse(ctx.FormValue("tenant_id"))
 	if err != nil {
 		return response.BadRequest(ctx, "tenant_id form field must be a tenant UUID")
+	}
+	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
+		return tenantForbidden(ctx)
 	}
 
 	fileHeader, err := ctx.FormFile("file")
@@ -122,7 +135,7 @@ func (h *BrokerHandler) UploadCSVReport(ctx echo.Context) error {
 		return response.BadRequest(ctx, "CSV parsing failed: "+err.Error())
 	}
 
-	res, err := h.processor.IngestTrades(ctx.Request().Context(), tenantID, trades)
+	res, err := h.processor.IngestTrades(ctx.Request().Context(), tenantID, trades, h.auditCSV(ctx, tenantID, fileHeader.Filename))
 	if err != nil {
 		return h.fail(ctx, err)
 	}
@@ -164,7 +177,7 @@ func (h *BrokerHandler) WebhookIngest(ctx echo.Context) error {
 
 // UploadStatement handles POST /api/v1/brokers/{broker}/statements
 // @Summary Upload Daily Statement (push)
-// @Description Admin uploads a broker's daily statement. Lines are idempotent, so re-uploading a day is safe. Totals must match the lines or nothing is applied.
+// @Description SUPER_ADMIN only: the content credits member balances. Uploads a broker's daily statement. Lines are idempotent, so re-uploading a day is safe. Totals must match the lines or nothing is applied.
 // @Tags Brokers
 // @Accept json
 // @Produce json
@@ -172,13 +185,18 @@ func (h *BrokerHandler) WebhookIngest(ctx echo.Context) error {
 // @Param request body entity.Statement true "Daily statement"
 // @Success 200 {object} response.ResponseModel{data=service.Result} "statement processed"
 // @Failure 400 {object} response.ResponseModel "Invalid statement or totals mismatch"
+// @Failure 403 {object} response.ResponseModel "Not a SUPER_ADMIN"
+// @Failure 503 {object} response.ResponseModel "Database unavailable or not migrated, retry"
 // @Failure 404 {object} response.ResponseModel "Unknown broker"
 // @Security BearerAuth
 // @Router /brokers/{broker}/statements [post]
 func (h *BrokerHandler) UploadStatement(ctx echo.Context) error {
-	tenantID, ok := h.tenants[strings.ToLower(ctx.Param("broker"))]
+	tenantID, _, ok := h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))
 	if !ok {
 		return response.NotFound(ctx, "unknown broker")
+	}
+	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
+		return tenantForbidden(ctx)
 	}
 
 	var st entity.Statement
@@ -186,7 +204,8 @@ func (h *BrokerHandler) UploadStatement(ctx echo.Context) error {
 		return response.BadRequest(ctx, "invalid JSON statement: "+err.Error())
 	}
 
-	res, err := h.processor.ProcessStatement(ctx.Request().Context(), tenantID, &st, entity.StatementSourceUpload)
+	res, err := h.processor.ProcessStatement(ctx.Request().Context(), tenantID, &st, entity.StatementSourceUpload,
+		h.auditStatement(ctx, "statement.upload"))
 	if err != nil {
 		return h.fail(ctx, err)
 	}
@@ -195,19 +214,29 @@ func (h *BrokerHandler) UploadStatement(ctx echo.Context) error {
 
 // PullStatement handles POST /api/v1/brokers/{broker}/statements/pull
 // @Summary Pull Daily Statement Now (pull)
-// @Description Admin triggers a pull of one day's statement from the broker's statement endpoint (normally done daily by the scheduler).
+// @Description SUPER_ADMIN, or an OPERATOR with access to the tenant, triggers a pull of one day's statement from the broker's statement endpoint (normally done daily by the scheduler).
 // @Tags Brokers
 // @Produce json
 // @Param broker path string true "Broker Identifier" default(exness)
 // @Param date query string true "Statement date YYYY-MM-DD"
 // @Success 200 {object} response.ResponseModel{data=service.Result} "statement pulled and processed"
 // @Failure 400 {object} response.ResponseModel "Invalid date or statement"
+// @Failure 403 {object} response.ResponseModel "Tenant outside the admin's scope"
 // @Failure 404 {object} response.ResponseModel "No statement source for this broker"
+// @Failure 409 {object} response.ResponseModel "Broker connection is disabled"
 // @Failure 503 {object} response.ResponseModel "Broker endpoint, database or event bus unavailable"
 // @Security BearerAuth
 // @Router /brokers/{broker}/statements/pull [post]
 func (h *BrokerHandler) PullStatement(ctx echo.Context) error {
-	res, err := h.puller.PullNow(ctx.Request().Context(), strings.ToLower(ctx.Param("broker")), ctx.QueryParam("date"))
+	code := strings.ToLower(ctx.Param("broker"))
+	tenantID, _, ok := h.brokers.Tenant(code)
+	if !ok {
+		return h.fail(ctx, service.ErrUnknownSource)
+	}
+	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
+		return tenantForbidden(ctx)
+	}
+	res, err := h.puller.PullNow(ctx.Request().Context(), tenantID, code, ctx.QueryParam("date"), h.auditStatement(ctx, "statement.pull"))
 	if err != nil {
 		return h.fail(ctx, err)
 	}
@@ -221,13 +250,18 @@ func (h *BrokerHandler) PullStatement(ctx echo.Context) error {
 // @Produce json
 // @Param broker path string true "Broker Identifier" default(exness)
 // @Success 200 {object} response.ResponseModel{data=[]entity.PartnerView} "partners"
+// @Failure 403 {object} response.ResponseModel "Tenant outside the admin's scope"
+// @Failure 503 {object} response.ResponseModel "Database unavailable or not migrated, retry"
 // @Failure 404 {object} response.ResponseModel "Unknown broker"
 // @Security BearerAuth
 // @Router /brokers/{broker}/partners [get]
 func (h *BrokerHandler) ListPartners(ctx echo.Context) error {
-	tenantID, ok := h.tenants[strings.ToLower(ctx.Param("broker"))]
+	tenantID, _, ok := h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))
 	if !ok {
 		return response.NotFound(ctx, "unknown broker")
+	}
+	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
+		return tenantForbidden(ctx)
 	}
 	partners, err := h.processor.ListPartners(ctx.Request().Context(), tenantID)
 	if err != nil {
@@ -242,6 +276,8 @@ func (h *BrokerHandler) fail(ctx echo.Context, err error) error {
 		return response.BadRequest(ctx, err.Error())
 	case errors.Is(err, service.ErrUnknownSource):
 		return response.NotFound(ctx, err.Error())
+	case errors.Is(err, service.ErrBrokerDisabled), errors.Is(err, service.ErrBrokerChanged):
+		return response.Conflict(ctx, err.Error())
 	default:
 		if h.logger != nil {
 			h.logger.Error("broker ingestion failed", logger.Error(err))

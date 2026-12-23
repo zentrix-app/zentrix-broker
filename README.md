@@ -102,6 +102,48 @@ make run-server
 make docker-build
 ```
 
+### Broker connections (broker-svc)
+
+broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_STATEMENT_SOURCES`) plus those an admin adds in the UI, stored in the shared `broker_connections` table (monolith migration `000006`). Changes apply within `BROKER_CONNECTIONS_REFRESH`, without a restart.
+
+| Variable | Meaning |
+|---|---|
+| `DATA_ENCRYPTION_KEY` | Base64 32-byte key, **the same value as auth-svc**. Missing: brokers whose database row holds secrets are disabled, while tenant status and `enabled` still apply. Malformed: the service refuses to start |
+| `STAG_DATA_ENCRYPTION_KEY` | Staging value, mapped to `DATA_ENCRYPTION_KEY` for `broker-svc-staging` by `docker-compose.vps.yml` |
+| `BROKER_CONNECTIONS_REFRESH` | How often the table is re-read, `1s` to `10m` (default `30s`) |
+| `APP_ENV` | Only an explicit `local` or `development` lets statement URLs from the database use `http` and loopback. `docker-compose.vps.yml` pins `production` and `staging` |
+
+- **The whole database row wins over env** for the same tenant code or tenant id; missing fields are not filled from env. If an env broker gets a row without a webhook secret, its webhooks are refused until a secret is generated in the UI.
+- **Stopped brokers:** `enabled = false`, or a tenant that is not `ACTIVE`, refuses webhooks (`401`) and pulls (`409` for a manual pull) even when env lists the broker. Admin statement and CSV uploads still work. This works without `DATA_ENCRYPTION_KEY`.
+- **Bad rows:** a secret or token that cannot be decrypted stops that broker only, with an error log. It never falls back to the env secret.
+- **Secret rotation** is an immediate switch with no overlap: once an instance refreshes, requests signed with the old secret get `401`. A request already being verified finishes with the secret it started with. The broker must resend refused events; trades are also recovered by the daily statement.
+- **Database outage:** the last good settings stay in use. If the table cannot be read at startup for any reason other than not existing yet, the service does not start.
+- **Statement URLs from the database** must be `https` and reach public addresses only, checked on every connection and redirect, without a proxy, within 2 minutes and 64 MB. URLs from env may reach any address (`http` only for localhost).
+- **All statement URLs** need an ASCII host (write international domains in punycode, `xn--...`) and no credentials or fragment; otherwise pulls of that broker are off and an error is logged. A redirect to another scheme, host or port is refused, so the token never leaves the configured origin.
+- **Scheduled pulls** follow the `statement_auto_pull` flag (global off wins, then the tenant override). Manual pulls ignore it.
+- **Admin endpoints** read the admin's live status, revoked sessions and tenant scope on every request (`403` outside the scope). Uploads (statement, CSV) and pulls write an `admin_audit_logs` row, including every account they bound to a client.
+- **Who may do what** (role and scope come from the database, not the token):
+
+  | Route | SUPER_ADMIN | OPERATOR with access to the tenant |
+  |---|---|---|
+  | `POST /brokers/reports/csv` | yes | no (`403`) |
+  | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) |
+  | `POST /brokers/:broker/statements/pull` | yes | yes |
+  | `GET /brokers/:broker/partners` | yes | yes |
+
+  Uploaded content credits member balances, so only a super admin may supply it. A pull accepts only a broker code and a date; its content comes from the source set in env or, by a super admin, in the broker connection.
+- **Statements and CSV files are all or nothing:** clients, accounts, events, the statement record and the audit row commit in one transaction. If it fails, only a `FAILED` statement row is kept. `statement_date` must be between 2000-01-01 and tomorrow (UTC).
+- **Lock order** for anything that writes several rows: `broker_clients` by `client_id`, then `trading_accounts` by `account_number`.
+
+**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied.
+
+Integration tests need databases migrated by the monolith's `cmd/migrate`:
+
+```bash
+BROKER_PG_TEST_DSN=postgres://... BROKER_PG_OLD_TEST_DSN=postgres://... \
+  go test -tags pgintegration -race ./...
+```
+
 ### Rebate Payout on BSC Testnet (Local & Staging Testnet Only)
 
 The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.

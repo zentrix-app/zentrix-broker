@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shopspring/decimal"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts"
@@ -152,11 +153,32 @@ func (w *WebhookEnvelope) Validate() error {
 	return nil
 }
 
+// Longest identifiers the database stores.
+const (
+	maxClientIDLen      = 100
+	maxPartnerCodeLen   = 100
+	maxAccountNumberLen = 50
+)
+
+// checkText refuses text PostgreSQL cannot store, so bad data rejects its line instead of failing the batch.
+func checkText(field, value string, limit int) error {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%s contains invalid characters", field)
+	}
+	if utf8.RuneCountInString(value) > limit {
+		return fmt.Errorf("%s is longer than %d characters", field, limit)
+	}
+	return nil
+}
+
 func (c ClientUpsert) Validate() error {
 	if strings.TrimSpace(c.ClientID) == "" {
 		return errors.New("client_id is required")
 	}
-	return nil
+	if err := checkText("client_id", c.ClientID, maxClientIDLen); err != nil {
+		return err
+	}
+	return checkText("partner_code", c.PartnerCode, maxPartnerCodeLen)
 }
 
 func (a AccountUpsert) Validate() error {
@@ -165,6 +187,12 @@ func (a AccountUpsert) Validate() error {
 	}
 	if strings.TrimSpace(a.AccountNumber) == "" {
 		return errors.New("account_number is required")
+	}
+	if err := checkText("client_id", a.ClientID, maxClientIDLen); err != nil {
+		return err
+	}
+	if err := checkText("account_number", a.AccountNumber, maxAccountNumberLen); err != nil {
+		return err
 	}
 	if a.Platform != PlatformMT4 && a.Platform != PlatformMT5 {
 		return errors.New("platform must be MT4 or MT5")
@@ -203,6 +231,9 @@ func (t TradeLine) Validate() error {
 	if strings.TrimSpace(t.AccountNumber) == "" {
 		return errors.New("account_number is required")
 	}
+	if err := checkText("account_number", t.AccountNumber, maxAccountNumberLen); err != nil {
+		return err
+	}
 	if strings.TrimSpace(t.Symbol) == "" {
 		return errors.New("symbol is required")
 	}
@@ -230,6 +261,9 @@ func (c ClawbackLine) Validate() error {
 	}
 	if strings.TrimSpace(c.AccountNumber) == "" {
 		return errors.New("account_number is required")
+	}
+	if err := checkText("account_number", c.AccountNumber, maxAccountNumberLen); err != nil {
+		return err
 	}
 	if !c.Amount.IsPositive() {
 		return errors.New("amount must be positive")
@@ -289,12 +323,32 @@ func (s *Statement) ValidateHeader() error {
 	return s.validateTotals(rebate, clawback)
 }
 
+// minStatementDate predates every broker on the platform; older dates are typos or attacks.
+var minStatementDate = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// ParseStatementDate accepts YYYY-MM-DD from 2000-01-01 to one day ahead of UTC.
+func ParseStatementDate(value string) (time.Time, error) {
+	return parseStatementDate(value, time.Now())
+}
+
+// One day ahead covers brokers in time zones up to UTC+14, whose local date is already tomorrow in UTC.
+func parseStatementDate(value string, now time.Time) (time.Time, error) {
+	d, err := time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, errors.New("statement_date must be YYYY-MM-DD")
+	}
+	if d.Before(minStatementDate) || d.After(now.UTC().AddDate(0, 0, 1)) {
+		return time.Time{}, errors.New("statement_date is out of range")
+	}
+	return d, nil
+}
+
 func (s *Statement) validateEnvelope() error {
 	if s.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported schema_version %q", s.SchemaVersion)
 	}
-	if _, err := time.Parse(time.DateOnly, s.StatementDate); err != nil {
-		return errors.New("statement_date must be YYYY-MM-DD")
+	if _, err := ParseStatementDate(s.StatementDate); err != nil {
+		return err
 	}
 	lines := len(s.Clients) + len(s.Accounts) + len(s.Trades) + len(s.Clawbacks)
 	if lines > MaxStatementLines {

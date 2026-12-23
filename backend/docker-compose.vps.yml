@@ -10,6 +10,9 @@ services:
         required: false
     environment:
       SIM_STATE_FILE: /app/data/.sim-state.json
+      # The simulator never needs the key that .env holds for broker-svc.
+      DATA_ENCRYPTION_KEY: ""
+      STAG_DATA_ENCRYPTION_KEY: ""
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -36,6 +39,8 @@ services:
         required: false
     environment:
       WATCHDOG_STATE_FILE: /app/data/.watchdog-state.json
+      DATA_ENCRYPTION_KEY: ""
+      STAG_DATA_ENCRYPTION_KEY: ""
       # data-seed-prebsc refuses eth_getLogs; publicnode serves it.
       WATCHDOG_RPC_URL: ${WATCHDOG_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
       WATCHDOG_LEDGER_URLS: ${WATCHDOG_LEDGER_URLS:-http://127.0.0.1:9100/sim/payouts}
@@ -60,9 +65,14 @@ services:
       - path: .env
         required: false
     environment:
+      # Fixed here so a stray value in .env cannot relax the statement URL rules.
+      APP_ENV: production
       PORT: ${BROKER_SVC_PORT:-8084}
       DB_PORT: ${DB_PORT:-5433}
       DB_NAME: ${DB_NAME:-zentrix}
+      # Same value as auth-svc in production; without it brokers with secrets in the database stay disabled.
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
+      BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro
@@ -97,6 +107,9 @@ services:
       DB_USER: ${STAG_DB_USER:-admin}
       DB_PASSWORD: ${STAG_DB_PASSWORD:-}
       DB_SSLMODE: ${STAG_DB_SSLMODE:-disable}
+      # Same value as the staging auth-svc; never the production key.
+      DATA_ENCRYPTION_KEY: ${STAG_DATA_ENCRYPTION_KEY:-}
+      BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro

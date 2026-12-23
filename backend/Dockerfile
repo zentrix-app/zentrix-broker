@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Build Go Services (broker-svc, broker-sim, vault-watchdog)
-FROM golang:1.27-alpine AS go-builder
+FROM golang:1.27.5-alpine AS go-builder
 
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates

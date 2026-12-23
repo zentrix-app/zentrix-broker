@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,6 +23,8 @@ type key struct {
 	tenant uuid.UUID
 	id     string
 }
+
+type mockTxKey struct{}
 
 // MockStore is an in-memory service.Store that mirrors repository.Store: rows
 // are scoped by tenant, SaveAccount fails on a missing row, and transactions
@@ -72,9 +76,21 @@ func (s *MockStore) Statements() []entity.StatementRecord {
 }
 
 func (s *MockStore) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
+	if ctx.Value(mockTxKey{}) != nil {
+		return fn(ctx)
+	}
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
-	return fn(ctx)
+	s.mu.Lock()
+	accounts, clients, statements := maps.Clone(s.accounts), maps.Clone(s.clients), slices.Clone(s.statements)
+	s.mu.Unlock()
+	err := fn(context.WithValue(ctx, mockTxKey{}, true))
+	if err != nil {
+		s.mu.Lock()
+		s.accounts, s.clients, s.statements = accounts, clients, statements
+		s.mu.Unlock()
+	}
+	return err
 }
 
 func (s *MockStore) UpsertClient(_ context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) error {
