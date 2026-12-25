@@ -4,7 +4,7 @@ Design decisions for the broker simulator frontend. When this file disagrees wit
 
 ## Product
 
-- Neutral brand: **Zentrix Sim Broker**. Do not use any real broker's name, colours or logo.
+- Brand: **Zentrix Sim Broker**, with the same logo as zentrix-frontend (`public/logo.svg`, icon in `public/favicon.svg`). Do not use any real broker's name, colours or logo.
 - The UI mimics a real web trading terminal so the team can play as a client and produce trades, rebates and webhooks for Zentrix.
 - UI copy is in Vietnamese; code and identifiers are in English.
 
@@ -39,7 +39,7 @@ Defined once in `src/index.css` (`:root`, RGB triplets) and mapped to Tailwind i
 | Buy / Sell buttons | `bg-buy-btn`, `bg-sell-btn` | #067A67, #C92734 (white text at ≥ 4.5:1) |
 | Status | `text-ok`, `text-warn`, `text-danger` | #22C55E, #F5A524, #FF6B7A |
 
-**Rebrand:** change the three accent lines (`--primary`, `--primary-hover`, `--primary-text`) in `src/index.css`, the favicon fill in `public/favicon.svg`, and the font in `tailwind.config.js` (`fontFamily.sans`) plus the Google Fonts link in `index.html`.
+**Rebrand:** change the three accent lines (`--primary`, `--primary-hover`, `--primary-text`) in `src/index.css`, the logo files `public/logo.svg` and `public/favicon.svg`, and the font in `tailwind.config.js` (`fontFamily.sans`) plus the Google Fonts link in `index.html`.
 
 ## Rules for this UI
 
