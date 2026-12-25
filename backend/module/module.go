@@ -145,6 +145,7 @@ func New(opts ...Option) (*Module, error) {
 	}
 
 	processor := service.NewProcessor(repository.NewStore(pool), pub, appLogger, procOpts...)
+	submissions := service.NewSubmissions(repository.NewSubmissionRepository(pool), processor)
 	puller := &service.StatementPuller{
 		Sources:     brokers,
 		Fetcher:     service.HTTPFetcher{Guarded: service.NewGuardedClient(cfg.Local)},
@@ -166,7 +167,7 @@ func New(opts ...Option) (*Module, error) {
 		pool:         pool,
 		poolOwned:    poolOwned,
 		jwtManager:   jwtManager,
-		handler:      http.NewBrokerHandler(processor, puller, brokers, http.NewAuditor(pool), appLogger),
+		handler:      http.NewBrokerHandler(processor, puller, submissions, brokers, http.NewAuditor(pool), appLogger),
 		puller:       puller,
 		outboxWorker: outboxWorker,
 		brokers:      brokers,

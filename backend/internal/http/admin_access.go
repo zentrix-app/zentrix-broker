@@ -43,6 +43,8 @@ func AdminAccess(db database.DBTX, log logger.Logger) echo.MiddlewareFunc {
 				return response.InternalError(c, "load admin access failed", err)
 			case access.TokenRevoked(caller.IssuedAt):
 				return response.Unauthorized(c, "session was revoked, log in again")
+			case !access.MayCall(c.Request().Method, c.Path()):
+				return response.Forbidden(c, "this account may not use this feature")
 			}
 			adminaccess.Set(c, access)
 			return next(c)
@@ -68,13 +70,31 @@ func NewAuditor(db database.DBTX) Auditor {
 const maxAuditBindings = 500
 
 func (h *BrokerHandler) auditStatement(c echo.Context, action string) service.CommitHook {
-	access, code := adminaccess.From(c), strings.ToLower(c.Param("broker"))
+	return h.auditStatementFrom(c, action, "broker", strings.ToLower(c.Param("broker")))
+}
+
+// auditStatementFrom also records where the statement came from.
+func (h *BrokerHandler) auditStatementFrom(c echo.Context, action, originKey, origin string) service.CommitHook {
+	access := adminaccess.From(c)
 	return func(ctx context.Context, rec *entity.StatementRecord, res *service.Result) error {
 		return h.record(ctx, access, res.Bindings, adminaccess.Entry{
 			Action: action, TenantID: rec.TenantID, TargetType: "broker_statement", TargetID: rec.ID.String(),
 		}, map[string]any{
-			"broker": code, "statement_date": rec.StatementDate, "status": rec.Status, "lines_total": rec.LinesTotal,
+			originKey: origin, "statement_date": rec.StatementDate, "status": rec.Status, "lines_total": rec.LinesTotal,
 			"lines_accepted": rec.LinesAccepted, "lines_rejected": rec.LinesRejected,
+		})
+	}
+}
+
+func (h *BrokerHandler) auditSubmission(c echo.Context, action string) service.SubmissionHook {
+	access := adminaccess.From(c)
+	return func(ctx context.Context, sub *entity.Submission) error {
+		return h.record(ctx, access, nil, adminaccess.Entry{
+			Action: action, TenantID: sub.TenantID, TargetType: "statement_submission", TargetID: sub.ID.String(),
+		}, map[string]any{
+			"statement_date": sub.StatementDate, "file_name": sub.FileName, "status": sub.Status, "trade_count": sub.TradeCount,
+			"clawback_count": sub.ClawbackCount, "rebate_total_usd": sub.RebateTotalUSD, "clawback_total_usd": sub.ClawbackTotalUSD,
+			"reject_reason": sub.RejectReason,
 		})
 	}
 }

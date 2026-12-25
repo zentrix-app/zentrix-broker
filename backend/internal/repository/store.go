@@ -17,7 +17,8 @@ type Store struct {
 	BrokerClients    BrokerClientRepository
 	BrokerStatements BrokerStatementRepository
 	TenantUsers      TenantUserRepository
-	tx               database.Transactor
+	*IngestRepository
+	tx database.Transactor
 }
 
 func NewStore(pool *pgxpool.Pool) *Store {
@@ -26,6 +27,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 		BrokerClients:    NewBrokerClientRepository(pool),
 		BrokerStatements: NewBrokerStatementRepository(pool),
 		TenantUsers:      NewTenantUserRepository(pool),
+		IngestRepository: NewIngestRepository(pool),
 	}
 	if pool != nil {
 		s.tx = pool
@@ -66,8 +68,8 @@ func (s *Store) RecordStatement(ctx context.Context, rec *entity.StatementRecord
 	return s.BrokerStatements.RecordStatement(ctx, rec)
 }
 
-func (s *Store) StatementHistory(ctx context.Context, tenantID uuid.UUID, from string) (string, map[string]bool, error) {
-	return s.BrokerStatements.StatementHistory(ctx, tenantID, from)
+func (s *Store) StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error) {
+	return s.BrokerStatements.StatementHistory(ctx, tenantID, from, today)
 }
 
 func (s *Store) ListPartners(ctx context.Context, tenantID uuid.UUID) ([]entity.PartnerView, error) {

@@ -146,6 +146,7 @@ func (w *Watchdog) Tick(ctx context.Context) error {
 		return fmt.Errorf("logs %d-%d: %w", from, to, err)
 	}
 	var ledger map[common.Hash]LedgerPayout
+	var ledgerErr error
 	var violations, notes []string
 	recent := append([]paidEntry(nil), w.state.Recent...)
 	for _, lg := range logs {
@@ -163,10 +164,8 @@ func (w *Watchdog) Tick(ctx context.Context) error {
 			violations = append(violations, fmt.Sprintf("malformed PaidOut log in tx %s", lg.TxHash.Hex()))
 			continue
 		}
-		if ledger == nil {
-			if ledger, err = w.ledger.Payouts(ctx); err != nil {
-				return fmt.Errorf("ledger: %w", err)
-			}
+		if ledger == nil && ledgerErr == nil {
+			ledger, ledgerErr = w.ledger.Payouts(ctx)
 		}
 		id, recipient, gross := lg.Topics[1], common.BytesToAddress(lg.Topics[2].Bytes()), new(big.Int).SetBytes(lg.Data[:32])
 		at, err := w.chain.BlockTime(ctx, lg.BlockNumber)
@@ -174,6 +173,9 @@ func (w *Watchdog) Tick(ctx context.Context) error {
 			return fmt.Errorf("block %d time: %w", lg.BlockNumber, err)
 		}
 		recent = append(recent, paidEntry{At: at, Gross: gross.String()})
+		if ledgerErr != nil {
+			continue
+		}
 		if v := w.reconcile(ledger, id, recipient, gross, lg.TxHash); v != "" {
 			violations = append(violations, v)
 		}
@@ -183,6 +185,9 @@ func (w *Watchdog) Tick(ctx context.Context) error {
 	if vol := sumRecent(recent); newPayouts && vol.Cmp(w.volumeLimit) > 0 {
 		violations = append(violations, fmt.Sprintf("paid %s in the last %s, above the %s limit",
 			w.amount(vol), volumeWindow, w.amount(w.volumeLimit)))
+	}
+	if ledgerErr != nil {
+		return errors.Join(fmt.Errorf("ledger: %w", ledgerErr), w.respondWithoutLedger(ctx, violations))
 	}
 	for _, n := range notes {
 		w.alert.Alert(ctx, "vault admin event: "+n)
@@ -211,6 +216,18 @@ func (w *Watchdog) reconcile(ledger map[common.Hash]LedgerPayout, id common.Hash
 	return ""
 }
 
+// respondWithoutLedger acts on what needs no ledger, such as the volume limit. The cursor stays, so the same violations
+// come back every tick; an already paused vault is not reported again until the ledger is back.
+func (w *Watchdog) respondWithoutLedger(ctx context.Context, violations []string) error {
+	if len(violations) == 0 {
+		return nil
+	}
+	if paused, err := w.chain.Paused(ctx); err == nil && paused {
+		return nil
+	}
+	return w.respond(ctx, violations)
+}
+
 // respond pauses the vault, unless it already is, and reports what it found; it errs if the vault may still be open.
 func (w *Watchdog) respond(ctx context.Context, violations []string) error {
 	msg := "VAULT ALERT\n- " + strings.Join(violations, "\n- ")
@@ -229,7 +246,7 @@ func (w *Watchdog) respond(ctx context.Context, violations []string) error {
 		}
 	}
 	if err != nil {
-		msg += "\nPAUSE FAILED: " + err.Error()
+		msg += "\nPAUSE FAILED: " + describe(err)
 	}
 	w.alert.Alert(ctx, msg)
 	return err

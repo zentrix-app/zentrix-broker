@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts"
-	"github.com/zentrix-app/zentrix-broker/pkg/core/messaging"
 	"github.com/zentrix-app/zentrix-broker/internal/entity"
 	"github.com/zentrix-app/zentrix-broker/internal/repository"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/messaging"
 )
 
 var _ messaging.Publisher = (*MockPublisher)(nil)
@@ -37,6 +37,8 @@ type MockStore struct {
 	clients     map[key]entity.BrokerClient
 	memberships map[key]uuid.UUID
 	statements  []entity.StatementRecord
+	lines       map[key]entity.StatementLine
+	failures    []entity.IngestFailure
 
 	Partners []entity.PartnerView
 	FailWith error
@@ -47,6 +49,7 @@ func NewMockStore() *MockStore {
 		accounts:    map[key]*entity.TradingAccount{},
 		clients:     map[key]entity.BrokerClient{},
 		memberships: map[key]uuid.UUID{},
+		lines:       map[key]entity.StatementLine{},
 	}
 }
 
@@ -83,11 +86,13 @@ func (s *MockStore) WithinTransaction(ctx context.Context, fn func(context.Conte
 	defer s.txMu.Unlock()
 	s.mu.Lock()
 	accounts, clients, statements := maps.Clone(s.accounts), maps.Clone(s.clients), slices.Clone(s.statements)
+	lines, failures := maps.Clone(s.lines), slices.Clone(s.failures)
 	s.mu.Unlock()
 	err := fn(context.WithValue(ctx, mockTxKey{}, true))
 	if err != nil {
 		s.mu.Lock()
 		s.accounts, s.clients, s.statements = accounts, clients, statements
+		s.lines, s.failures = lines, failures
 		s.mu.Unlock()
 	}
 	return err
@@ -180,14 +185,14 @@ func (s *MockStore) RecordStatement(_ context.Context, rec *entity.StatementReco
 	return nil
 }
 
-func (s *MockStore) StatementHistory(_ context.Context, tenantID uuid.UUID, from string) (string, map[string]bool, error) {
+func (s *MockStore) StatementHistory(_ context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error) {
 	if s.FailWith != nil {
 		return "", nil, s.FailWith
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	earliest := ""
-	done := map[string]bool{}
+	done, partial, tried := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, rec := range s.statements {
 		if rec.TenantID != tenantID {
 			continue
@@ -195,9 +200,20 @@ func (s *MockStore) StatementHistory(_ context.Context, tenantID uuid.UUID, from
 		if earliest == "" || rec.StatementDate < earliest {
 			earliest = rec.StatementDate
 		}
-		ok := rec.Status == entity.StatementProcessed || rec.Status == entity.StatementPartial
-		if ok && rec.StatementDate >= from {
+		if rec.StatementDate < from {
+			continue
+		}
+		switch isPartial := rec.Status == entity.StatementPartial; {
+		case rec.Status == entity.StatementProcessed:
 			done[rec.StatementDate] = true
+		case isPartial || rec.Source == entity.StatementSourcePull:
+			partial[rec.StatementDate] = partial[rec.StatementDate] || isPartial
+			tried[rec.StatementDate] = tried[rec.StatementDate] || !rec.ReceivedAt.Before(today)
+		}
+	}
+	for date := range partial {
+		if partial[date] && tried[date] {
+			done[date] = true
 		}
 	}
 	return earliest, done, nil
@@ -210,12 +226,84 @@ func (s *MockStore) ListPartners(context.Context, uuid.UUID) ([]entity.PartnerVi
 	return append([]entity.PartnerView{}, s.Partners...), nil
 }
 
-// MockPublisher records rebate events published to event bus.
+func (s *MockStore) IngestReady(context.Context) (bool, error) { return true, s.FailWith }
+
+func (s *MockStore) SaveStatementLines(_ context.Context, tenantID uuid.UUID, _ string, lines []entity.StatementLine) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range lines {
+		s.lines[key{tenantID, l.Kind + ":" + l.Ref}] = l
+	}
+	return s.FailWith
+}
+
+func (s *MockStore) SettleIngest(_ context.Context, tenantID uuid.UUID, source, date string, accepted []entity.LineKey, refused []entity.IngestFailure) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, f := range s.failures {
+		if f.TenantID == tenantID && slices.Contains(accepted, f.LineKey) {
+			s.failures[i].Status = entity.IngestResolved
+		}
+	}
+	for _, f := range refused {
+		f.ID, f.TenantID, f.Source, f.StatementDate, f.Status, f.CreatedAt = uuid.New(), tenantID, source, date, entity.IngestOpen, time.Now()
+		i := slices.IndexFunc(s.failures, func(o entity.IngestFailure) bool {
+			return o.TenantID == tenantID && o.Source == source && o.LineKey == f.LineKey && o.Status == entity.IngestOpen
+		})
+		if i < 0 {
+			s.failures = append(s.failures, f)
+		} else {
+			f.ID, f.CreatedAt = s.failures[i].ID, s.failures[i].CreatedAt
+			s.failures[i] = f
+		}
+	}
+	return s.FailWith
+}
+
+// Failures returns copies of the stored failures, oldest first.
+func (s *MockStore) Failures() []entity.IngestFailure {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.failures)
+}
+
+func (s *MockStore) FindIngestFailure(_ context.Context, id uuid.UUID) (*entity.IngestFailure, error) {
+	for _, f := range s.Failures() {
+		if f.ID == id {
+			return &f, nil
+		}
+	}
+	return nil, s.FailWith
+}
+
+func (s *MockStore) ResolveIngestFailure(_ context.Context, _, id, _ uuid.UUID) (bool, error) {
+	return s.updateOpen(id, func(f *entity.IngestFailure) { f.Status = entity.IngestResolved })
+}
+
+func (s *MockStore) CountIngestAttempt(_ context.Context, _, id uuid.UUID, reason string) (bool, error) {
+	return s.updateOpen(id, func(f *entity.IngestFailure) { f.Reason = reason })
+}
+
+func (s *MockStore) updateOpen(id uuid.UUID, change func(*entity.IngestFailure)) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.failures {
+		if s.failures[i].ID == id && s.failures[i].Status == entity.IngestOpen {
+			change(&s.failures[i])
+			return true, s.FailWith
+		}
+	}
+	return false, s.FailWith
+}
+
+// MockPublisher records rebate and partner events published to event bus.
 type MockPublisher struct {
 	mu     sync.Mutex
 	Events []contracts.RebateEvent
 	Keys   []string
-	Err    error
+	// Partner holds statement.processed and other partner events.
+	Partner []contracts.PartnerEvent
+	Err     error
 }
 
 func NewMockPublisher() *MockPublisher {
@@ -227,6 +315,12 @@ func (p *MockPublisher) Publish(_ context.Context, topic, key string, payload []
 	defer p.mu.Unlock()
 	if p.Err != nil {
 		return p.Err
+	}
+	if topic == contracts.TopicPartnerEvents {
+		var ev contracts.PartnerEvent
+		err := json.Unmarshal(payload, &ev)
+		p.Partner = append(p.Partner, ev)
+		return err
 	}
 	if topic != contracts.TopicRebateEvents {
 		return errors.New("wrong topic " + topic)

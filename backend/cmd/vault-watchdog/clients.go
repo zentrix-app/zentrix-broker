@@ -10,6 +10,8 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -168,32 +170,66 @@ func (c *ethChain) call(ctx context.Context, to common.Address, out any, method 
 	return c.abi.UnpackIntoInterface(out, method, raw)
 }
 
-// httpLedger merges {"payouts":[...]} from every paying service.
-type httpLedger struct {
-	urls   []string
-	token  string // broker-sim's operator token, sent to this machine only
-	client *http.Client
+// ledgerSource is one paying service and the bearer token it issued, "" for none.
+type ledgerSource struct {
+	url, token string
 }
 
-func newHTTPLedger(urls []string, token string) *httpLedger {
-	l := &httpLedger{token: token, client: &http.Client{Timeout: 15 * time.Second}}
-	for _, u := range urls {
-		if u = strings.TrimSpace(u); u != "" {
-			l.urls = append(l.urls, u)
+// httpLedger merges {"payouts":[...]} from every paying service.
+type httpLedger struct {
+	sources []ledgerSource
+	client  *http.Client
+}
+
+// newHTTPLedger pairs the comma-separated urls with tokens by position. simToken fills an empty entry of broker-sim only.
+func newHTTPLedger(urls, tokens, simToken string) (*httpLedger, error) {
+	us := strings.Split(urls, ",")
+	ts := make([]string, len(us))
+	if strings.TrimSpace(tokens) != "" {
+		if ts = strings.Split(tokens, ","); len(ts) != len(us) {
+			return nil, fmt.Errorf("WATCHDOG_LEDGER_TOKENS has %d entries but WATCHDOG_LEDGER_URLS has %d", len(ts), len(us))
 		}
 	}
-	return l
+	l := &httpLedger{client: &http.Client{
+		Timeout: 15 * time.Second,
+		// net/http repeats the token to another port of the same host; a redirect is an error instead.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+	for i, raw := range us {
+		src := ledgerSource{url: strings.TrimSpace(raw), token: strings.TrimSpace(ts[i])}
+		if src.url == "" {
+			if src.token != "" {
+				return nil, fmt.Errorf("WATCHDOG_LEDGER_TOKENS entry %d has no url", i+1)
+			}
+			continue
+		}
+		if src.token == "" && isSimLedger(src.url) {
+			src.token = simToken
+		}
+		l.sources = append(l.sources, src)
+	}
+	return l, nil
+}
+
+// isSimLedger recognises broker-sim, which only listens on this machine; other services here must not get its operator token.
+func isSimLedger(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return (host == "127.0.0.1" || host == "localhost" || host == "::1") && u.Path == "/sim/payouts"
 }
 
 func (l *httpLedger) Payouts(ctx context.Context) (map[common.Hash]LedgerPayout, error) {
 	out := map[common.Hash]LedgerPayout{}
-	for _, u := range l.urls {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	for _, src := range l.sources {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.url, nil)
 		if err != nil {
 			return nil, err
 		}
-		if host := req.URL.Hostname(); l.token != "" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
-			req.Header.Set("Authorization", "Bearer "+l.token)
+		if src.token != "" {
+			req.Header.Set("Authorization", "Bearer "+src.token)
 		}
 		resp, err := l.client.Do(req)
 		if err != nil {
@@ -205,10 +241,10 @@ func (l *httpLedger) Payouts(ctx context.Context) (map[common.Hash]LedgerPayout,
 		err = json.NewDecoder(resp.Body).Decode(&body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
+			return nil, fmt.Errorf("%s: HTTP %d", src.url, resp.StatusCode)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", u, err)
+			return nil, fmt.Errorf("%s: %w", src.url, err)
 		}
 		for _, p := range body.Payouts {
 			out[common.HexToHash(p.PayoutID)] = p
@@ -216,6 +252,12 @@ func (l *httpLedger) Payouts(ctx context.Context) (map[common.Hash]LedgerPayout,
 	}
 	return out, nil
 }
+
+var urlInText = regexp.MustCompile(`(\w+://)(?:[^\s"/@]*@)?([^\s"/?#]+)[^\s"]*`)
+
+// describe is the text of err for logs and alerts. net/http puts the whole URL in its errors, and an RPC URL often holds
+// an API key, so only the scheme and host of every URL stay.
+func describe(err error) string { return urlInText.ReplaceAllString(err.Error(), "$1$2") }
 
 // alerter logs every alert and also sends it to Telegram when configured.
 type alerter struct {

@@ -35,7 +35,7 @@ func main() {
 		if chain, err = dialChain(ctx, rpcURL, vault, os.Getenv("WATCHDOG_PAUSER_PRIVATE_KEY")); err == nil {
 			break
 		}
-		log.Printf("vault-watchdog: %v; retrying", err)
+		log.Printf("vault-watchdog: %s; retrying", describe(err))
 		select {
 		case <-ctx.Done():
 			return
@@ -43,9 +43,14 @@ func main() {
 		}
 	}
 	limit := decimal.RequireFromString(env("WATCHDOG_HOURLY_LIMIT", "300"))
+	ledger, err := newHTTPLedger(env("WATCHDOG_LEDGER_URLS", "http://127.0.0.1:9100/sim/payouts"),
+		os.Getenv("WATCHDOG_LEDGER_TOKENS"), os.Getenv("SIM_ADMIN_TOKEN"))
+	if err != nil {
+		log.Fatalf("vault-watchdog: %v", err)
+	}
 	w := &Watchdog{
 		chain:         chain,
-		ledger:        newHTTPLedger(strings.Split(env("WATCHDOG_LEDGER_URLS", "http://127.0.0.1:9100/sim/payouts"), ","), os.Getenv("SIM_ADMIN_TOKEN")),
+		ledger:        ledger,
 		alert:         alert,
 		decimals:      chain.decimals,
 		volumeLimit:   limit.Shift(chain.decimals).BigInt(),
@@ -64,10 +69,10 @@ func main() {
 	for {
 		if err := w.Tick(ctx); err != nil {
 			failures++
-			log.Printf("vault-watchdog: %v", err)
+			log.Printf("vault-watchdog: %s", describe(err))
 			// A watchdog that cannot see the chain or the ledger must say so, not stay silent.
 			if failures == 12 {
-				alert.Alert(ctx, "vault-watchdog is blind: "+err.Error())
+				alert.Alert(ctx, "vault-watchdog is blind: "+describe(err))
 			}
 		} else {
 			failures = 0

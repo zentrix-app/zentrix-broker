@@ -52,7 +52,7 @@ func setupTestApp(t *testing.T) *echo.Echo {
 	}, nil, nil, log)
 	puller.Sources = brokers
 	audit := func(context.Context, adminaccess.Entry) error { return nil }
-	handler := NewBrokerHandler(processor, puller, brokers, audit, log)
+	handler := NewBrokerHandler(processor, puller, nil, brokers, audit, log)
 
 	superAdmin := func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -232,6 +232,11 @@ func TestAdminRoutesRequireAdmin(t *testing.T) {
 		{"POST", "/api/v1/brokers/exness/statements"},
 		{"POST", "/api/v1/brokers/exness/statements/pull?date=2026-10-22"},
 		{"GET", "/api/v1/brokers/exness/partners"},
+		{"POST", "/api/v1/brokers/exness/submissions"},
+		{"GET", "/api/v1/brokers/exness/submissions"},
+		{"POST", "/api/v1/brokers/submissions/00000000-0000-0000-0000-00000000e001/approve"},
+		{"POST", "/api/v1/brokers/submissions/00000000-0000-0000-0000-00000000e001/reject"},
+		{"POST", "/api/v1/brokers/ingest-failures/00000000-0000-0000-0000-00000000e001/retry"},
 	}
 	for _, r := range routes {
 		for name, token := range map[string]string{"no token": "", "user token": testKeys.UserToken(t)} {
@@ -339,7 +344,7 @@ func TestUploadsRequireSuperAdminBeforeReadingTheBody(t *testing.T) {
 			}
 		}
 		// A handler without a processor panics if the guard lets the request through.
-		SetupRoutes(e, NewBrokerHandler(nil, nil, brokers, nil, log), log, keys.Verifier, brokers, load)
+		SetupRoutes(e, NewBrokerHandler(nil, nil, nil, brokers, nil, log), log, keys.Verifier, brokers, load)
 		for _, path := range []string{"/api/v1/brokers/exness/statements", "/api/v1/brokers/reports/csv"} {
 			req := httptest.NewRequest(http.MethodPost, path, unreadBody{t})
 			req.Header.Set("Authorization", "Bearer "+keys.AdminToken(t))
