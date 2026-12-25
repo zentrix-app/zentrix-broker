@@ -152,7 +152,7 @@ export const TerminalHeader: React.FC<HeaderProps> = ({ view, accountView, onCha
   const m = metricValues(accountView);
   return (
     <header className="flex h-14 shrink-0 items-center gap-4 border-b border-line bg-surface px-4">
-      <Brand onClick={onBrand} nameClass="hidden xl:inline" />
+      <Brand onClick={onBrand} fullFrom="xl" />
       <div className="h-6 w-px bg-line" />
       <AccountSwitcher {...switcher} />
       {accountView?.bot.enabled && accountView.account.account_number === switcher.active.account_number && <BotRunningPill />}

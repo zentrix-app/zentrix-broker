@@ -123,7 +123,7 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
   return (
     <div className="flex min-h-dvh flex-col bg-bg">
       <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-line bg-surface px-3">
-        <LogoMark className="size-7 shrink-0" />
+        <LogoMark />
         <div className="min-w-0 flex-1">
           <AccountSwitcher
             client={p.client}
