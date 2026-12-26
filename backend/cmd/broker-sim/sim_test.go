@@ -136,7 +136,7 @@ func TestSSOWithTheLibrariesAuthSvcUses(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "tramon110101") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "Hung") {
 		t.Fatalf("login page: %d", resp.StatusCode)
 	}
 
@@ -177,7 +177,7 @@ func TestSSOWithTheLibrariesAuthSvcUses(t *testing.T) {
 		EmailVerified bool   `json:"email_verified"`
 	}
 	_ = idToken.Claims(&claims)
-	if idToken.Subject != "sim-hung" || idToken.Nonce != "nonce-1" || claims.Email != "tramon110101@gmail.com" || !claims.EmailVerified {
+	if idToken.Subject != "sim-hung" || idToken.Nonce != "nonce-1" || claims.Email != "hung@example.com" || !claims.EmailVerified {
 		t.Fatalf("id_token sub=%s nonce=%s claims=%+v", idToken.Subject, idToken.Nonce, claims)
 	}
 
@@ -241,17 +241,38 @@ func TestSeedPushesSignedWebhooksBrokerSvcAccepts(t *testing.T) {
 	}
 }
 
-func TestSeedMovesOldEmailsAndKeepsTheRest(t *testing.T) {
+func TestSeedMovesOnlyConfiguredEmails(t *testing.T) {
 	h := newHarness(t)
-	old := Client{ClientID: "sim-minh", Email: "minh@sim.local", EmailVerified: true, Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", Wallet: "0x01"}
+	old := Client{ClientID: "sim-minh", Email: "minh@old.example", EmailVerified: true, Name: "Old name", IsPartner: true, PartnerCode: "P-MINH", Wallet: "0x01"}
 	if _, err := h.state.UpsertClient(old); err != nil {
 		t.Fatal(err)
 	}
+	// Without a configured email the defaults must not replace a working inbox.
+	h.post(t, "/sim/seed", nil)
+	if got, _ := h.state.Client("sim-minh"); *got != old {
+		t.Fatalf("client %+v, want %+v", *got, old)
+	}
+	h.broker.seedEmails = map[string]string{"sim-minh": "minh@inbox.example"}
 	h.post(t, "/sim/seed", nil)
 	want := old
-	want.Email, want.Name = "vanthang23032001@gmail.com", "vanthang23032001"
+	want.Email = "minh@inbox.example"
 	if got, _ := h.state.Client("sim-minh"); *got != want {
 		t.Fatalf("client %+v, want %+v", *got, want)
+	}
+}
+
+func TestParseSeedEmails(t *testing.T) {
+	got, err := parseSeedEmails(" sim-minh=a@x.example, sim-mai=b@x.example")
+	if err != nil || len(got) != 2 || got["sim-minh"] != "a@x.example" || got["sim-mai"] != "b@x.example" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, err := parseSeedEmails(""); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v, %v", got, err)
+	}
+	for _, raw := range []string{"sim-minh", "sim-minh=", "sim-minh=nope", "sim-other=a@x.example", "sim-minh=a@x.example,"} {
+		if _, err := parseSeedEmails(raw); err == nil {
+			t.Errorf("%q was accepted", raw)
+		}
 	}
 }
 
