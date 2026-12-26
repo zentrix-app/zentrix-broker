@@ -18,8 +18,11 @@ import (
 
 const (
 	RoleSuperAdmin = "SUPER_ADMIN"
-	statusActive   = "ACTIVE"
-	localsAccess   = "admin_access"
+	RoleOperator   = "OPERATOR"
+	// RoleTenant is a broker's own account: read-only, limited to its tenants, refused on every route not in tenantRoutes.
+	RoleTenant   = "TENANT"
+	statusActive = "ACTIVE"
+	localsAccess = "admin_access"
 )
 
 // ErrInactive means the admin no longer exists or was disabled after the token was issued.
@@ -37,9 +40,16 @@ type Access struct {
 
 func (a *Access) IsSuperAdmin() bool { return a != nil && a.Role == RoleSuperAdmin }
 
+func (a *Access) IsTenant() bool { return a != nil && a.Role == RoleTenant }
+
+// SeesAllTenants is true for super admins and operators granted every tenant.
+func (a *Access) SeesAllTenants() bool {
+	return a != nil && !a.IsTenant() && (a.IsSuperAdmin() || a.AllTenants)
+}
+
 // CanAccessTenant is false for a nil Access, so a route without the middleware fails closed.
 func (a *Access) CanAccessTenant(id uuid.UUID) bool {
-	return a != nil && (a.IsSuperAdmin() || a.AllTenants || slices.Contains(a.TenantIDs, id))
+	return a != nil && (a.SeesAllTenants() || slices.Contains(a.TenantIDs, id))
 }
 
 // TokenRevoked reports whether a token issued at iat predates the admin's last session cut-off.

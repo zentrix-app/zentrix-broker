@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -55,7 +56,7 @@ type HTTPFetcher struct {
 func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string) (*entity.Statement, error) {
 	u, err := url.Parse(src.URL)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("statement url cannot be parsed")
 	}
 	if err := ValidateGuardedURL(u, true); err != nil {
 		return nil, err
@@ -66,7 +67,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, withoutURL(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+src.Token)
 	req.Header.Set("Accept", "application/json")
@@ -82,7 +83,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, withoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -101,7 +102,21 @@ func (f HTTPFetcher) Fetch(ctx context.Context, src StatementSource, date string
 	return &st, nil
 }
 
-// StatementPuller pulls each recent day still missing a processed statement after PullHourUTC; re-pulls are idempotent.
+// withoutURL drops the request URL net/http puts in its errors: its query may hold the broker's credentials.
+func withoutURL(err error) error {
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) {
+			return err
+		}
+		if err = ue.Err; strings.Contains(err.Error(), "Location header") {
+			return errors.New("invalid redirect") // that text quotes a URL chosen by the server
+		}
+	}
+}
+
+// StatementPuller pulls each recent day still missing a processed statement after PullHourUTC, and a PARTIAL day once
+// more every UTC day; re-pulls are idempotent.
 type StatementPuller struct {
 	Sources     StatementSources
 	Fetcher     Fetcher
@@ -136,14 +151,14 @@ func (p *StatementPuller) PullNow(ctx context.Context, tenantID uuid.UUID, code,
 		p.Processor.recordFailure(ctx, &entity.StatementRecord{
 			ID: uuid.New(), TenantID: src.TenantID, StatementDate: date,
 			Source: entity.StatementSourcePull, ReceivedAt: p.clock().UTC(),
-		}, err)
+		}, failedDownload, err)
 		return nil, infra(fmt.Errorf("pull %s statement %s: %w", code, date, err))
 	}
 	return p.Processor.ProcessStatement(ctx, src.TenantID, st, entity.StatementSourcePull, hooks...)
 }
 
 // Run checks every few minutes and pulls each source once per day after
-// PullHourUTC. A failed pull is retried on the next tick.
+// PullHourUTC. A failed pull is retried on the next tick, except for a PARTIAL day, which waits for the next day.
 func (p *StatementPuller) Run(ctx context.Context, tick time.Duration) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
@@ -157,19 +172,19 @@ func (p *StatementPuller) Run(ctx context.Context, tick time.Duration) {
 	}
 }
 
-// RunOnce pulls, oldest first, each recent day lacking a PROCESSED/PARTIAL statement.
+// RunOnce pulls, oldest first, each recent day without a PROCESSED statement or a PARTIAL one tried today.
 func (p *StatementPuller) RunOnce(ctx context.Context) {
 	now := p.clock().UTC()
 	if now.Hour() < p.PullHourUTC {
 		return
 	}
-	yesterday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 
 	for code, src := range p.Sources.Statements() {
 		if !p.autoPullAllowed(ctx, code, src.TenantID) {
 			continue
 		}
-		for _, date := range p.missingDates(ctx, code, src, yesterday) {
+		for _, date := range p.missingDates(ctx, code, src, today) {
 			res, err := p.PullNow(ctx, src.TenantID, code, date)
 			if err != nil {
 				if p.Logger != nil {
@@ -198,10 +213,11 @@ func (p *StatementPuller) autoPullAllowed(ctx context.Context, code string, tena
 }
 
 // missingDates skips days before the tenant's first recorded statement, so a new tenant starts at yesterday.
-func (p *StatementPuller) missingDates(ctx context.Context, code string, src StatementSource, yesterday time.Time) []string {
+func (p *StatementPuller) missingDates(ctx context.Context, code string, src StatementSource, today time.Time) []string {
+	yesterday := today.AddDate(0, 0, -1)
 	last := yesterday.Format(time.DateOnly)
 	from := yesterday.AddDate(0, 0, -(StatementBackfillDays - 1))
-	earliest, done, err := p.Processor.store.StatementHistory(ctx, src.TenantID, from.Format(time.DateOnly))
+	earliest, done, err := p.Processor.store.StatementHistory(ctx, src.TenantID, from.Format(time.DateOnly), today)
 	if err != nil {
 		if p.Logger != nil {
 			p.Logger.Error("statement history unavailable, pulling yesterday only", logger.String("broker", code), logger.Error(err))
@@ -216,7 +232,7 @@ func (p *StatementPuller) missingDates(ctx context.Context, code string, src Sta
 			continue
 		}
 		if d.Equal(from) && date != last && p.Logger != nil {
-			p.Logger.Error("statement still missing on the last automatic pull day; pull it manually if this attempt fails",
+			p.Logger.Error("statement still missing or partial on the last automatic pull day; pull it manually if this attempt fails",
 				logger.String("broker", code), logger.String("date", date))
 		}
 		dates = append(dates, date)

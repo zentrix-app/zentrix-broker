@@ -158,7 +158,27 @@ const (
 	maxClientIDLen      = 100
 	maxPartnerCodeLen   = 100
 	maxAccountNumberLen = 50
+	maxTicketLen        = 120
+	maxSymbolLen        = 20
+
+	// maxExponent refuses numbers such as 1e999999999, which would exhaust memory as soon as they are added or printed.
+	maxExponent = 30
 )
+
+// Amounts the wallet can store.
+var (
+	maxAmount = decimal.New(1, 14)
+	maxLots   = decimal.New(1, 10)
+)
+
+func tooLarge(d, limit decimal.Decimal) bool {
+	return d.Exponent() > maxExponent || d.GreaterThanOrEqual(limit)
+}
+
+// SaneNumber reports whether d can be added and printed safely; call it before formatting a number from outside.
+func SaneNumber(d decimal.Decimal) bool {
+	return d.Exponent() <= maxExponent && d.Exponent() >= -maxExponent
+}
 
 // checkText refuses text PostgreSQL cannot store, so bad data rejects its line instead of failing the batch.
 func checkText(field, value string, limit int) error {
@@ -234,11 +254,20 @@ func (t TradeLine) Validate() error {
 	if err := checkText("account_number", t.AccountNumber, maxAccountNumberLen); err != nil {
 		return err
 	}
+	if err := checkText("ticket", t.Ticket, maxTicketLen); err != nil {
+		return err
+	}
 	if strings.TrimSpace(t.Symbol) == "" {
 		return errors.New("symbol is required")
 	}
+	if err := checkText("symbol", t.Symbol, maxSymbolLen); err != nil {
+		return err
+	}
 	if !t.Lots.IsPositive() || t.Lots.Exponent() < -2 {
 		return errors.New("lots must be positive with at most 2 decimals")
+	}
+	if tooLarge(t.Lots, maxLots) {
+		return errors.New("lots is too large")
 	}
 	if t.CloseTime.IsZero() {
 		return errors.New("close_time is required")
@@ -248,6 +277,9 @@ func (t TradeLine) Validate() error {
 	}
 	if t.RebateAmount.Exponent() < -6 {
 		return errors.New("rebate_amount has more than 6 decimals")
+	}
+	if tooLarge(t.RebateAmount, maxAmount) {
+		return errors.New("rebate_amount is too large")
 	}
 	if t.RebateCurrency != contracts.CurrencyUSD && t.RebateCurrency != contracts.CurrencyUSC {
 		return errors.New("rebate_currency must be USD or USC")
@@ -265,11 +297,20 @@ func (c ClawbackLine) Validate() error {
 	if err := checkText("account_number", c.AccountNumber, maxAccountNumberLen); err != nil {
 		return err
 	}
+	if err := checkText("original_ticket", c.OriginalTicket, maxTicketLen); err != nil {
+		return err
+	}
+	if err := checkText("clawback_id", c.ID(time.DateOnly), maxTicketLen); err != nil {
+		return err
+	}
 	if !c.Amount.IsPositive() {
 		return errors.New("amount must be positive")
 	}
 	if c.Amount.Exponent() < -6 {
 		return errors.New("amount has more than 6 decimals")
+	}
+	if tooLarge(c.Amount, maxAmount) {
+		return errors.New("amount is too large")
 	}
 	if c.Currency != contracts.CurrencyUSD && c.Currency != contracts.CurrencyUSC {
 		return errors.New("currency must be USD or USC")
@@ -353,6 +394,19 @@ func (s *Statement) validateEnvelope() error {
 	lines := len(s.Clients) + len(s.Accounts) + len(s.Trades) + len(s.Clawbacks)
 	if lines > MaxStatementLines {
 		return fmt.Errorf("statement has %d lines, limit is %d", lines, MaxStatementLines)
+	}
+	for _, t := range s.Trades {
+		if !SaneNumber(t.Lots) || !SaneNumber(t.RebateAmount) {
+			return errors.New("a trade has a number out of range")
+		}
+	}
+	for _, c := range s.Clawbacks {
+		if !SaneNumber(c.Amount) {
+			return errors.New("a clawback has a number out of range")
+		}
+	}
+	if !SaneNumber(s.Totals.RebateTotalUsd) || !SaneNumber(s.Totals.ClawbackTotalUsd) {
+		return errors.New("totals are out of range")
 	}
 	return nil
 }

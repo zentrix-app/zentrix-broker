@@ -153,6 +153,8 @@ Báo cáo cũ hơn (ví dụ sao kê đến muộn) không ghi đè báo cáo m�
 - **`totals` phải khớp với các dòng** (số lượng và tổng tiền đã quy ra USD). Lệch thì **không áp dụng dòng nào**: sao kê bị coi là thiếu hoặc bị sửa, được ghi `FAILED`.
 - Endpoint pull của sàn phải trả về đúng `statement_date` được hỏi.
 - Mỗi lần nhận sao kê được lưu vào `BrokerStatement` (`PROCESSED` / `PARTIAL` / `FAILED`).
+- Dòng bị từ chối (sao kê và webhook) được lưu nguyên nội dung; khi sàn gửi lại đúng dòng đó và được nhận thì tự đóng. Ngày `PARTIAL` được kéo lại mỗi ngày một lần trong 7 ngày gần nhất.
+- Giới hạn: `ticket`, `original_ticket`, `clawback_id` tối đa 120 ký tự; `symbol` tối đa 20; số tiền nhỏ hơn 10^14; `lots` nhỏ hơn 10^10. Không gửi `clawback_id` thì `original_ticket` tối đa 106 ký tự.
 
 ## 6. Phản hồi
 

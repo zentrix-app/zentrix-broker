@@ -10,7 +10,7 @@ import (
 	"github.com/zentrix-app/zentrix-broker/pkg/core/database"
 )
 
-// batch applies a statement or CSV inside one transaction.
+// batch collects the outcome of a statement, CSV or webhook. A statement or CSV runs inside one transaction.
 //
 // Lock order: broker_clients by client_id, then trading_accounts by account_number. Every batch follows it and a
 // webhook event holds at most one of these rows, so no two writers can wait for each other.
@@ -21,23 +21,30 @@ type batch struct {
 	tenantID uuid.UUID
 	res      *Result
 	accounts map[string]*entity.TradingAccount
+	log      *ingestLog
 }
 
 func (p *Processor) newBatch(tenantID uuid.UUID) *batch {
-	return &batch{p: p, tenantID: tenantID, res: &Result{}, accounts: map[string]*entity.TradingAccount{}}
+	return &batch{p: p, tenantID: tenantID, res: &Result{}, accounts: map[string]*entity.TradingAccount{}, log: newIngestLog()}
 }
 
-// line counts a line result; only infrastructure errors are returned.
-func (b *batch) line(kind, ref string, err error) error {
+func (b *batch) line(kind, ref string, line any, err error) error {
+	return b.record(entity.LineKey{Kind: strings.ToUpper(kind), Ref: ref}, kind, ref, line, err)
+}
+
+// record counts and logs a line result, reported to the sender as kind and ref; only infrastructure errors are returned.
+func (b *batch) record(key entity.LineKey, kind, ref string, line any, err error) error {
 	switch {
 	case err == nil:
 		b.res.Accepted++
+		b.log.accept(key)
+		return nil
 	case isInfra(err):
 		return err
 	default:
 		b.res.reject(kind, ref, err)
+		return b.log.refuse(key, line, err)
 	}
-	return nil
 }
 
 func (b *batch) statement(ctx context.Context, st *entity.Statement) error {
@@ -48,7 +55,7 @@ func (b *batch) statement(ctx context.Context, st *entity.Statement) error {
 	clients := slices.Clone(st.Clients)
 	slices.SortStableFunc(clients, func(x, y entity.ClientUpsert) int { return strings.Compare(x.ClientID, y.ClientID) })
 	for _, c := range clients {
-		if err := b.line("client", c.ClientID, b.p.client(ctx, b.tenantID, c, reportedAt)); err != nil {
+		if err := b.line("client", c.ClientID, c, b.p.client(ctx, b.tenantID, c, reportedAt)); err != nil {
 			return err
 		}
 	}
@@ -56,13 +63,17 @@ func (b *batch) statement(ctx context.Context, st *entity.Statement) error {
 		return err
 	}
 
-	msgs := b.tradeMessages(st.Trades)
+	msgs, err := b.tradeMessages(st.Trades)
+	if err != nil {
+		return err
+	}
 	for _, c := range st.Clawbacks {
 		msg, err := b.p.clawbackMessage(b.tenantID, b.accounts[c.AccountNumber], c, st.StatementDate)
-		if err = b.line("clawback", c.ID(st.StatementDate), err); err != nil {
+		if err = b.line("clawback", c.ID(st.StatementDate), c, err); err != nil {
 			return err
 		}
 		if msg != nil {
+			b.log.amount(entity.LineKey{Kind: entity.LineClawback, Ref: c.ID(st.StatementDate)}, c.Amount, c.Currency)
 			msgs = append(msgs, msg)
 		}
 	}
@@ -73,22 +84,27 @@ func (b *batch) csv(ctx context.Context, trades []entity.TradeLine) error {
 	if err := b.resolveAccounts(ctx, nil, trades, nil); err != nil {
 		return err
 	}
-	return b.p.emit(ctx, b.tradeMessages(trades))
+	msgs, err := b.tradeMessages(trades)
+	if err != nil {
+		return err
+	}
+	return b.p.emit(ctx, msgs)
 }
 
 // tradeMessages keeps the broker's line order; accounts are already resolved.
-func (b *batch) tradeMessages(trades []entity.TradeLine) []*database.OutboxMessage {
+func (b *batch) tradeMessages(trades []entity.TradeLine) ([]*database.OutboxMessage, error) {
 	msgs := make([]*database.OutboxMessage, 0, len(trades))
 	for _, t := range trades {
 		msg, err := b.p.tradeMessage(b.tenantID, b.accounts[t.AccountNumber], t)
-		if err != nil {
-			b.res.reject("trade", t.Ticket, err)
-			continue
+		if err = b.line("trade", t.Ticket, t, err); err != nil {
+			return nil, err
 		}
-		b.res.Accepted++
-		msgs = append(msgs, msg)
+		if msg != nil {
+			b.log.amount(entity.LineKey{Kind: entity.LineTrade, Ref: t.Ticket}, t.RebateAmount, t.RebateCurrency)
+			msgs = append(msgs, msg)
+		}
 	}
-	return msgs
+	return msgs, nil
 }
 
 // resolveAccounts visits every account once, in account_number order, and does all its writes there.
@@ -137,7 +153,7 @@ func (b *batch) resolveAccounts(ctx context.Context, upserts []entity.AccountUps
 			if bound {
 				b.bind(number, a.ClientID)
 			}
-			if err = b.line("account", number, err); err != nil {
+			if err = b.line("account", number, a, err); err != nil {
 				return err
 			}
 		}

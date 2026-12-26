@@ -2,7 +2,7 @@
 
 // End-to-end tests of the real module against databases migrated by zentrix-backend-go/cmd/migrate:
 //
-//	BROKER_PG_TEST_DSN      every migration applied (000006 to 000022)
+//	BROKER_PG_TEST_DSN      every migration applied
 //	BROKER_PG_OLD_TEST_DSN  migrations up to 000005 only
 package module
 
@@ -16,7 +16,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -445,4 +447,165 @@ func TestPG_StatementAutoPullFlag(t *testing.T) {
 	_, err = tx.Exec(ctx, `UPDATE feature_flags SET enabled = FALSE WHERE key = 'statement_auto_pull'`)
 	require.NoError(t, err)
 	check(on.id, false)
+}
+
+// call sends an admin request and decodes the response's data.
+func (h *harness) call(method, path string, body []byte, admin uuid.UUID, out any) int {
+	h.t.Helper()
+	tok, err := h.keys.Signer.GenerateAdminAccessToken(admin.String(), "OPERATOR")
+	require.NoError(h.t, err)
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	h.e.ServeHTTP(rec, req)
+	if out != nil {
+		var wrapped struct {
+			Data json.RawMessage `json:"data"`
+		}
+		require.NoError(h.t, json.Unmarshal(rec.Body.Bytes(), &wrapped), rec.Body.String())
+		require.NoError(h.t, json.Unmarshal(wrapped.Data, out), rec.Body.String())
+	}
+	return rec.Code
+}
+
+type submission struct {
+	ID               uuid.UUID `json:"id"`
+	StatementDate    string    `json:"statement_date"`
+	FileName         string    `json:"file_name"`
+	TradeCount       int       `json:"trade_count"`
+	RebateTotalUSD   string    `json:"rebate_total_usd"`
+	Status           string    `json:"status"`
+	RejectReason     string    `json:"reject_reason"`
+	SubmittedByEmail string    `json:"submitted_by_email"`
+}
+
+func daysAgo(n int) string { return time.Now().UTC().AddDate(0, 0, -n).Format(time.DateOnly) }
+
+// submissionJSON is statementJSON for a recent day, since submissions refuse old dates.
+func submissionJSON(days int) []byte {
+	return bytes.Replace(statementJSON, []byte(`"statement_date":"2026-10-22"`), fmt.Appendf(nil, `"statement_date":%q`, daysAgo(days)), 1)
+}
+
+func TestPG_SubmissionLimits(t *testing.T) {
+	pool := openPool(t, "BROKER_PG_TEST_DSN")
+	tn, other := addTenant(t, pool), addTenant(t, pool)
+	h := start(t, pool, true, tn, other)
+	broker, super := h.addAdmin("TENANT", tn, other), h.addAdmin("SUPER_ADMIN")
+	submit := "/api/v1/brokers/" + tn.code + "/submissions"
+
+	require.Equal(t, 422, h.call(http.MethodPost, submit, submissionJSON(91), broker, nil))
+	require.Equal(t, 201, h.call(http.MethodPost, submit, submissionJSON(90), broker, nil))
+
+	codes := make([]int, 20)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Go(func() { codes[i] = h.call(http.MethodPost, submit, submissionJSON(i+1), broker, nil) })
+	}
+	wg.Wait()
+	slices.Sort(codes)
+	require.Equal(t, append(slices.Repeat([]int{201}, 9), slices.Repeat([]int{409}, 11)...), codes)
+	const pending = `SELECT COUNT(*) FROM statement_submissions WHERE tenant_id = $1 AND status = 'PENDING'`
+	require.Equal(t, 10, h.count(pending, tn.id))
+	require.Equal(t, 201, h.call(http.MethodPost, "/api/v1/brokers/"+other.code+"/submissions", submissionJSON(1), broker, nil), "the limit is per tenant")
+
+	var id uuid.UUID
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT id FROM statement_submissions WHERE tenant_id = $1 LIMIT 1`, tn.id).Scan(&id))
+	require.Equal(t, 200, h.call(http.MethodPost, "/api/v1/brokers/submissions/"+id.String()+"/reject", []byte(`{"reason":"x"}`), super, nil))
+	require.Equal(t, 201, h.call(http.MethodPost, submit, submissionJSON(30), broker, nil), "a review frees a place")
+}
+
+func TestPG_TenantAccountOnlySubmits(t *testing.T) {
+	pool := openPool(t, "BROKER_PG_TEST_DSN")
+	mine, other := addTenant(t, pool), addTenant(t, pool)
+	h := start(t, pool, true, mine, other)
+	broker, super := h.addAdmin("TENANT", mine), h.addAdmin("SUPER_ADMIN")
+	h.exec(`INSERT INTO ingest_failures (tenant_id, source, kind, ref, payload, reason) VALUES ($1, 'STATEMENT', 'TRADE', 'T-5', '{}', 'x')`, mine.id)
+	var failure uuid.UUID
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT id FROM ingest_failures WHERE tenant_id = $1`, mine.id).Scan(&failure))
+
+	require.Equal(t, map[string]int{"upload": 403, "partners": 403, "csv": 403, "pull": 403}, h.callAll(mine, broker))
+
+	submit := "/api/v1/brokers/" + mine.code + "/submissions"
+	var sub submission
+	require.Equal(t, 201, h.call(http.MethodPost, submit+"?file_name=day.json", submissionJSON(1), broker, &sub))
+	require.Equal(t, submission{ID: sub.ID, StatementDate: daysAgo(1), FileName: "day.json", TradeCount: 1, RebateTotalUSD: "8",
+		Status: "PENDING", SubmittedByEmail: broker.String() + "@x"}, sub)
+	require.Equal(t, 409, h.call(http.MethodPost, submit, submissionJSON(1), broker, nil), "one pending submission per date")
+	require.Equal(t, 400, h.call(http.MethodPost, submit, bytes.Replace(submissionJSON(1), []byte(`"rebate_total_usd":"8"`), []byte(`"rebate_total_usd":"9"`), 1), broker, nil))
+
+	id := sub.ID.String()
+	for _, path := range []string{"/submissions/" + id + "/approve", "/submissions/" + id + "/reject", "/ingest-failures/" + failure.String() + "/retry"} {
+		require.Equal(t, 403, h.call(http.MethodPost, "/api/v1/brokers"+path, []byte(`{"reason":"x"}`), broker, nil), path)
+	}
+	foreign := "/api/v1/brokers/" + other.code + "/submissions"
+	require.Equal(t, 201, h.call(http.MethodPost, foreign, submissionJSON(1), super, nil))
+	require.Equal(t, 403, h.call(http.MethodGet, foreign, nil, broker, nil))
+	require.Equal(t, 403, h.call(http.MethodPost, foreign, submissionJSON(1), broker, nil))
+
+	var list []submission
+	require.Equal(t, 200, h.call(http.MethodGet, submit, nil, broker, &list))
+	require.Equal(t, []submission{sub}, list)
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1`, mine.id), "a submission moves nothing")
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM outbox_messages WHERE key LIKE $1`, mine.id.String()+":%"))
+}
+
+func TestPG_SubmissionReview(t *testing.T) {
+	pool := openPool(t, "BROKER_PG_TEST_DSN")
+	tn := addTenant(t, pool)
+	h := start(t, pool, true, tn)
+	broker, operator, super := h.addAdmin("TENANT", tn), h.addAdmin("OPERATOR", tn), h.addAdmin("SUPER_ADMIN")
+	submit := func() string {
+		var sub submission
+		require.Equal(t, 201, h.call(http.MethodPost, "/api/v1/brokers/"+tn.code+"/submissions", submissionJSON(1), broker, &sub))
+		return "/api/v1/brokers/submissions/" + sub.ID.String()
+	}
+
+	first := submit()
+	require.Equal(t, 403, h.call(http.MethodPost, first+"/approve", nil, operator, nil))
+	require.Equal(t, 400, h.call(http.MethodPost, first+"/reject", []byte(`{"reason":" "}`), super, nil))
+	var rejected submission
+	require.Equal(t, 200, h.call(http.MethodPost, first+"/reject", []byte(`{"reason":"wrong day"}`), super, &rejected))
+	require.Equal(t, []string{"REJECTED", "wrong day"}, []string{rejected.Status, rejected.RejectReason})
+	require.Equal(t, 409, h.call(http.MethodPost, first+"/approve", nil, super, nil))
+	require.Zero(t, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1`, tn.id))
+
+	second := submit()
+	codes := make([]int, 6)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Go(func() { codes[i] = h.call(http.MethodPost, second+"/approve", nil, super, nil) })
+	}
+	wg.Wait()
+	slices.Sort(codes)
+	require.Equal(t, []int{200, 409, 409, 409, 409, 409}, codes)
+	require.Equal(t, 409, h.call(http.MethodPost, second+"/approve", nil, super, nil))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1 AND source = 'UPLOAD' AND status = 'PROCESSED'`, tn.id))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1`, tn.id), "a lost race is not a failed statement")
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM outbox_messages WHERE key LIKE $1`, tn.id.String()+":%"))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM admin_audit_logs WHERE tenant_id = $1 AND admin_id = $2 AND action = 'statement.submission_approve'`, tn.id, super))
+	require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM admin_audit_logs WHERE tenant_id = $1 AND admin_id = $2 AND action = 'statement.submit'`, tn.id, broker))
+}
+
+func TestPG_RetryRoute(t *testing.T) {
+	pool := openPool(t, "BROKER_PG_TEST_DSN")
+	tn, other := addTenant(t, pool), addTenant(t, pool)
+	h := start(t, pool, true, tn, other)
+	operator, stranger := h.addAdmin("OPERATOR", tn), h.addAdmin("OPERATOR", other)
+	add := func(source, ref, payload string) string {
+		id := uuid.New()
+		h.exec(`INSERT INTO ingest_failures (id, tenant_id, source, kind, ref, statement_date, payload, reason) VALUES ($1, $2, $3, 'TRADE', $4, '2026-10-22', $5, 'x')`,
+			id, tn.id, source, ref, payload)
+		return "/api/v1/brokers/ingest-failures/" + id.String() + "/retry"
+	}
+	const line = `{"ticket":"%s","account_number":"1","symbol":"EURUSD","lots":"%s","close_time":"2026-10-22T10:00:00Z","rebate_amount":"8","rebate_currency":"USD"}`
+	good, bad := add("STATEMENT", "R-1", fmt.Sprintf(line, "R-1", "1")), add("STATEMENT", "R-2", fmt.Sprintf(line, "R-2", "0"))
+	require.Equal(t, 403, h.call(http.MethodPost, good, nil, stranger, nil))
+	require.Equal(t, 200, h.call(http.MethodPost, good, nil, operator, nil))
+	require.Equal(t, 409, h.call(http.MethodPost, good, nil, operator, nil))
+	require.Equal(t, 422, h.call(http.MethodPost, bad, nil, operator, nil))
+	require.Equal(t, 422, h.call(http.MethodPost, add("WALLET", "R-3", `{}`), nil, operator, nil))
+	require.Equal(t, 404, h.call(http.MethodPost, "/api/v1/brokers/ingest-failures/"+uuid.NewString()+"/retry", nil, operator, nil))
+	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM outbox_messages WHERE key LIKE $1`, tn.id.String()+":%"))
+	require.Equal(t, 2, h.count(`SELECT COUNT(*) FROM admin_audit_logs WHERE admin_id = $1 AND action = 'statement.failure_retry'`, operator))
+	require.Equal(t, 1, h.count(`SELECT attempts - 1 FROM ingest_failures WHERE tenant_id = $1 AND ref = 'R-2'`, tn.id))
 }

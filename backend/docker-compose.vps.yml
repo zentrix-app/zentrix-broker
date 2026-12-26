@@ -30,7 +30,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Pauses the payout vault when an on-chain payout is missing from broker-sim's ledger or volume spikes.
+  # Pauses the payout vault when an on-chain payout is in none of the ledgers or volume spikes.
   vault-watchdog:
     image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:-latest}
     container_name: zentrix-vault-watchdog
@@ -46,7 +46,10 @@ services:
       STAG_DATA_ENCRYPTION_KEY: ""
       # data-seed-prebsc refuses eth_getLogs; publicnode serves it.
       WATCHDOG_RPC_URL: ${WATCHDOG_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
+      # Once payout-svc pays from this vault, add http://127.0.0.1:8000/api/v1/payouts/service/ledger here and its
+      # PAYOUT_LEDGER_TOKEN at the same position below, or its payouts pause the vault.
       WATCHDOG_LEDGER_URLS: ${WATCHDOG_LEDGER_URLS:-http://127.0.0.1:9100/sim/payouts}
+      WATCHDOG_LEDGER_TOKENS: ${WATCHDOG_LEDGER_TOKENS:-}
     volumes:
       - ./data:/app/data
     depends_on:

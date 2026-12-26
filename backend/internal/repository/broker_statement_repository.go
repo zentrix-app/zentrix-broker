@@ -20,8 +20,11 @@ const (
 		SELECT
 			(SELECT to_char(MIN(statement_date), 'YYYY-MM-DD') FROM broker_statements WHERE tenant_id = $1),
 			ARRAY(
-				SELECT DISTINCT to_char(statement_date, 'YYYY-MM-DD') FROM broker_statements
-				WHERE tenant_id = $1 AND statement_date >= $2::date AND status = ANY($3)
+				SELECT to_char(statement_date, 'YYYY-MM-DD') FROM broker_statements
+				WHERE tenant_id = $1 AND statement_date >= $2::date
+				GROUP BY statement_date
+				HAVING bool_or(status = 'PROCESSED')
+				    OR (bool_or(status = 'PARTIAL') AND bool_or(received_at >= $3 AND (source = 'PULL' OR status = 'PARTIAL')))
 			)
 	`
 )
@@ -29,8 +32,9 @@ const (
 // BrokerStatementRepository audits daily broker statement processing runs.
 type BrokerStatementRepository interface {
 	RecordStatement(ctx context.Context, rec *entity.StatementRecord) error
-	// StatementHistory returns the tenant's earliest statement_date ("" if none) and PROCESSED/PARTIAL dates since from.
-	StatementHistory(ctx context.Context, tenantID uuid.UUID, from string) (string, map[string]bool, error)
+	// StatementHistory returns the tenant's earliest statement_date ("" if none) and the dates since from that need no
+	// pull: PROCESSED ones, and PARTIAL ones already tried since today.
+	StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error)
 }
 
 type brokerStatementRepository struct {
@@ -66,12 +70,11 @@ func (r *brokerStatementRepository) RecordStatement(ctx context.Context, rec *en
 	return err
 }
 
-func (r *brokerStatementRepository) StatementHistory(ctx context.Context, tenantID uuid.UUID, from string) (string, map[string]bool, error) {
+func (r *brokerStatementRepository) StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error) {
 	executor := database.ResolveExecutor(ctx, r.db, nil)
 	var earliest *string
 	var dates []string
-	ok := []string{entity.StatementProcessed, entity.StatementPartial}
-	if err := executor.QueryRow(ctx, queryBrokerStatementHistory, tenantID, from, ok).Scan(&earliest, &dates); err != nil {
+	if err := executor.QueryRow(ctx, queryBrokerStatementHistory, tenantID, from, today).Scan(&earliest, &dates); err != nil {
 		return "", nil, err
 	}
 	done := make(map[string]bool, len(dates))

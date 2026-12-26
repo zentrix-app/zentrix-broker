@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,6 +158,36 @@ func TestLedgerOutageHoldsCursor(t *testing.T) {
 	}
 	if w.state.LastBlock != 100 || chain.pauses != 0 {
 		t.Fatalf("cursor moved or paused on a ledger outage: %d %d", w.state.LastBlock, chain.pauses)
+	}
+}
+
+func TestLedgerOutageDoesNotDisableTheVolumeLimit(t *testing.T) {
+	chain := &fakeChain{head: 110, logs: []types.Log{paidOut(105, "0xaa", alice, "301")}}
+	w, alerts := newTestWatchdog(t, chain, &fakeLedger{err: errors.New("down")})
+	for range 2 {
+		if err := w.Tick(context.Background()); err == nil || w.state.LastBlock != 100 {
+			t.Fatalf("the payout still has to be reconciled: err=%v cursor=%d", err, w.state.LastBlock)
+		}
+	}
+	if chain.pauses != 1 || len(alerts.msgs) != 1 || !strings.Contains(alerts.msgs[0], "above the 300 limit") {
+		t.Fatalf("want one pause and one alert: pauses=%d alerts=%v", chain.pauses, alerts.msgs)
+	}
+}
+
+func TestErrorsNeverShowTheRPCKey(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	_, err := dialChain(context.Background(), closed.URL+"/v3/s3cr3t", alice.Hex(), "")
+	if err == nil {
+		t.Fatal("dialled a closed server")
+	}
+	if got := describe(err); strings.Contains(got, "s3cr3t") || !strings.Contains(got, closed.URL) {
+		t.Fatalf("logged %q", got)
+	}
+	// A ledger outage and a failed pause are reported as one error with two URLs.
+	_, ledgerErr := http.Get(closed.URL + "/payouts")
+	if got := describe(errors.Join(ledgerErr, err)); strings.Contains(got, "s3cr3t") {
+		t.Fatalf("logged %q", got)
 	}
 }
 

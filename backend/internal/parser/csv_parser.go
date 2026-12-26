@@ -109,7 +109,7 @@ func parseTradeRow(record []string, cols csvColumnIndices, lineNum int) (*entity
 	}
 
 	lots, err := decimal.NewFromString(getRecordField(record, cols.lots))
-	if err != nil {
+	if err != nil || !entity.SaneNumber(lots) {
 		return nil, fmt.Errorf("invalid lots at line %d", lineNum)
 	}
 
@@ -122,6 +122,9 @@ func parseTradeRow(record []string, cols csvColumnIndices, lineNum int) (*entity
 	rebate, err := decimal.NewFromString(rawRebate)
 	if err != nil {
 		return nil, fmt.Errorf("invalid rebate amount at line %d: %w", lineNum, err)
+	}
+	if !entity.SaneNumber(rebate) {
+		return nil, fmt.Errorf("rebate amount out of range at line %d", lineNum)
 	}
 
 	currency := strings.ToUpper(getRecordField(record, cols.currency))

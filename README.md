@@ -122,20 +122,27 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
 - **All statement URLs** need an ASCII host (write international domains in punycode, `xn--...`) and no credentials or fragment; otherwise pulls of that broker are off and an error is logged. A redirect to another scheme, host or port is refused, so the token never leaves the configured origin.
 - **Scheduled pulls** follow the `statement_auto_pull` flag (global off wins, then the tenant override). Manual pulls ignore it.
 - **Admin endpoints** read the admin's live status, revoked sessions and tenant scope on every request (`403` outside the scope). Uploads (statement, CSV) and pulls write an `admin_audit_logs` row, including every account they bound to a client.
-- **Who may do what** (role and scope come from the database, not the token):
+- **Who may do what** (role and scope come from the database, not the token; TENANT is the broker's own account):
 
-  | Route | SUPER_ADMIN | OPERATOR with access to the tenant |
-  |---|---|---|
-  | `POST /brokers/reports/csv` | yes | no (`403`) |
-  | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) |
-  | `POST /brokers/:broker/statements/pull` | yes | yes |
-  | `GET /brokers/:broker/partners` | yes | yes |
+  | Route | SUPER_ADMIN | OPERATOR with access to the tenant | TENANT, own tenants |
+  |---|---|---|---|
+  | `POST /brokers/reports/csv` | yes | no (`403`) | no (`403`) |
+  | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) | no (`403`) |
+  | `POST /brokers/:broker/statements/pull` | yes | yes | no (`403`) |
+  | `GET /brokers/:broker/partners` | yes | yes | no (`403`) |
+  | `POST /brokers/ingest-failures/:id/retry` | yes | yes | no (`403`) |
+  | `POST`, `GET /brokers/:broker/submissions` | yes | yes | yes |
+  | `POST /brokers/submissions/:id/approve`, `/reject` | yes | no (`403`) | no (`403`) |
 
   Uploaded content credits member balances, so only a super admin may supply it. A pull accepts only a broker code and a date; its content comes from the source set in env or, by a super admin, in the broker connection.
+- **Submissions:** a statement handed in through `/submissions` only waits. Approval processes it as an upload, once; rejection lets the broker submit that date again. A date has at most one pending submission, a tenant at most 10, and the date may be at most 90 days old.
+- **Refused lines are kept** in `ingest_failures` with their full content, for statements and webhooks (CSV uploads only report them in the response). Sending the same line again closes the row once it is accepted; an admin can also retry it as stored. A row an admin ignored stays closed while the broker resends identical data.
+- **A `PARTIAL` day is pulled again** once per UTC day while it is within the last 7 days; a `PROCESSED` day never is.
+- **`broker_statements.error`** holds validation messages or a fixed text; database and network causes are only logged, without the statement URL.
 - **Statements and CSV files are all or nothing:** clients, accounts, events, the statement record and the audit row commit in one transaction. If it fails, only a `FAILED` statement row is kept. `statement_date` must be between 2000-01-01 and tomorrow (UTC).
-- **Lock order** for anything that writes several rows: `broker_clients` by `client_id`, then `trading_accounts` by `account_number`.
+- **Lock order** for anything that writes several rows: `broker_clients` by `client_id`, then `trading_accounts` by `account_number`, then `broker_statement_lines`, then the tenant's `ingest_failures` lock.
 
-**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied.
+**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied. Without `000029`, data keeps flowing but refused lines and statement lines are not stored, and retry and submissions answer `503`.
 
 Integration tests need databases migrated by the monolith's `cmd/migrate`:
 
@@ -169,6 +176,8 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 - a `PaidOut` has a payout id, recipient or amount that is not in any ledger (`WATCHDOG_LEDGER_URLS`, default broker-sim `GET /sim/payouts`), or
 - payouts in the last hour exceed `WATCHDOG_HOURLY_LIMIT` USD (default 300).
 
+While any ledger is unreachable, payouts are not matched and wait for it to return; the hourly limit still pauses the vault.
+
 Role grants, limit changes, admin transfers and treasury withdrawals only alert. Alerts go to the log and, when set, to Telegram.
 
 | Variable | Meaning |
@@ -176,9 +185,17 @@ Role grants, limit changes, admin transfers and treasury withdrawals only alert.
 | `WATCHDOG_PAUSER_PRIVATE_KEY` | Key with only `PAUSER_ROLE` and some tBNB; without it the watchdog only alerts |
 | `WATCHDOG_RPC_URL` | RPC that serves `eth_getLogs` (default `https://bsc-testnet-rpc.publicnode.com`); `SIM_PAYOUT_RPC_URL` is the fallback |
 | `WATCHDOG_VAULT` | Default `SIM_PAYOUT_VAULT` |
-| `WATCHDOG_LEDGER_URLS` | Comma-separated URLs returning `{"payouts":[{"payout_id","wallet","gross"}]}`; add payout-svc here once it pays from the vault |
+| `WATCHDOG_LEDGER_URLS` | Comma-separated URLs returning `{"payouts":[{"payout_id","wallet","gross"}]}`. It **must** include payout-svc once that service pays from this vault: a payout in no ledger pauses the vault |
+| `WATCHDOG_LEDGER_TOKENS` | Comma-separated bearer tokens, one per URL in the same order. An empty entry sends no token, except to broker-sim on this machine (`/sim/payouts`), which gets `SIM_ADMIN_TOKEN`; that token is never sent anywhere else. A different number of entries than URLs stops the watchdog at startup. Unset: every entry is empty |
 | `WATCHDOG_HOURLY_LIMIT` | Rolling one-hour payout cap in USD |
 | `WATCHDOG_TELEGRAM_BOT_TOKEN`, `WATCHDOG_TELEGRAM_CHAT_ID`, `WATCHDOG_TELEGRAM_THREAD_ID` | Optional Telegram alerts |
+
+With payout-svc, set both in the VPS `.env` (CI does not manage them). The token is the backend's `PAYOUT_LEDGER_TOKEN`. The public address answers `404` on this route, so use the local one (staging: port `8001`):
+
+```bash
+WATCHDOG_LEDGER_URLS=http://127.0.0.1:9100/sim/payouts,http://127.0.0.1:8000/api/v1/payouts/service/ledger
+WATCHDOG_LEDGER_TOKENS=,<PAYOUT_LEDGER_TOKEN>
+```
 
 Only the vault admin can `unpause()`.
 

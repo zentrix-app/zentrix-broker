@@ -404,10 +404,10 @@ func TestProcessor_WithOutbox_StatementBatch(t *testing.T) {
 		t.Fatalf("expected 2 accepted, got %d accepted, %d rejected", res.Accepted, res.Rejected)
 	}
 
-	if len(outbox.saved) != 2 {
-		t.Fatalf("expected 2 outbox messages saved, got %d", len(outbox.saved))
+	if len(outbox.saved) != 3 || outbox.saved[2].Topic != contracts.TopicPartnerEvents {
+		t.Fatalf("expected 2 trades then the partner event, got %d messages", len(outbox.saved))
 	}
-	for i, m := range outbox.saved {
+	for i, m := range outbox.saved[:2] {
 		if m.Service != contracts.ServiceBroker {
 			t.Errorf("msg %d expected service %s, got %s", i, contracts.ServiceBroker, m.Service)
 		}

@@ -27,15 +27,16 @@ type BrokerDirectory interface {
 }
 
 type BrokerHandler struct {
-	processor *service.Processor
-	puller    *service.StatementPuller
-	brokers   BrokerDirectory
-	audit     Auditor
-	logger    logger.Logger
+	processor   *service.Processor
+	puller      *service.StatementPuller
+	submissions *service.Submissions
+	brokers     BrokerDirectory
+	audit       Auditor
+	logger      logger.Logger
 }
 
-func NewBrokerHandler(processor *service.Processor, puller *service.StatementPuller, brokers BrokerDirectory, audit Auditor, log logger.Logger) *BrokerHandler {
-	return &BrokerHandler{processor: processor, puller: puller, brokers: brokers, audit: audit, logger: log}
+func NewBrokerHandler(processor *service.Processor, puller *service.StatementPuller, submissions *service.Submissions, brokers BrokerDirectory, audit Auditor, log logger.Logger) *BrokerHandler {
+	return &BrokerHandler{processor: processor, puller: puller, submissions: submissions, brokers: brokers, audit: audit, logger: log}
 }
 
 // HealthCheck handles GET /health
@@ -191,12 +192,9 @@ func (h *BrokerHandler) WebhookIngest(ctx echo.Context) error {
 // @Security BearerAuth
 // @Router /brokers/{broker}/statements [post]
 func (h *BrokerHandler) UploadStatement(ctx echo.Context) error {
-	tenantID, _, ok := h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))
+	tenantID, ok, err := h.brokerTenant(ctx)
 	if !ok {
-		return response.NotFound(ctx, "unknown broker")
-	}
-	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
-		return tenantForbidden(ctx)
+		return err
 	}
 
 	var st entity.Statement
@@ -256,12 +254,9 @@ func (h *BrokerHandler) PullStatement(ctx echo.Context) error {
 // @Security BearerAuth
 // @Router /brokers/{broker}/partners [get]
 func (h *BrokerHandler) ListPartners(ctx echo.Context) error {
-	tenantID, _, ok := h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))
+	tenantID, ok, err := h.brokerTenant(ctx)
 	if !ok {
-		return response.NotFound(ctx, "unknown broker")
-	}
-	if !adminaccess.From(ctx).CanAccessTenant(tenantID) {
-		return tenantForbidden(ctx)
+		return err
 	}
 	partners, err := h.processor.ListPartners(ctx.Request().Context(), tenantID)
 	if err != nil {
@@ -270,14 +265,30 @@ func (h *BrokerHandler) ListPartners(ctx echo.Context) error {
 	return response.Success(ctx, http.StatusOK, "broker partners", partners)
 }
 
+// brokerTenant resolves the {broker} parameter within the admin's scope; when ok is false the response is already written.
+func (h *BrokerHandler) brokerTenant(ctx echo.Context) (tenantID uuid.UUID, ok bool, err error) {
+	tenantID, _, ok = h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))
+	switch {
+	case !ok:
+		return uuid.Nil, false, response.NotFound(ctx, "unknown broker")
+	case !adminaccess.From(ctx).CanAccessTenant(tenantID):
+		return uuid.Nil, false, tenantForbidden(ctx)
+	}
+	return tenantID, true, nil
+}
+
 func (h *BrokerHandler) fail(ctx echo.Context, err error) error {
 	switch {
 	case errors.Is(err, service.ErrInvalidEnvelope):
 		return response.BadRequest(ctx, err.Error())
 	case errors.Is(err, service.ErrUnknownSource):
 		return response.NotFound(ctx, err.Error())
-	case errors.Is(err, service.ErrBrokerDisabled), errors.Is(err, service.ErrBrokerChanged):
+	case errors.Is(err, service.ErrBrokerDisabled), errors.Is(err, service.ErrBrokerChanged),
+		errors.Is(err, service.ErrFailureNotOpen), errors.Is(err, service.ErrSubmissionExists),
+		errors.Is(err, service.ErrTooManySubmissions), errors.Is(err, service.ErrSubmissionNotPending):
 		return response.Conflict(ctx, err.Error())
+	case errors.Is(err, service.ErrFailureWallet), errors.Is(err, service.ErrSubmissionTooOld):
+		return response.UnprocessableEntity(ctx, err.Error())
 	default:
 		if h.logger != nil {
 			h.logger.Error("broker ingestion failed", logger.Error(err))

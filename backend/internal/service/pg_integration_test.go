@@ -194,26 +194,33 @@ func TestPG_StatementHistory(t *testing.T) {
 	ctx := context.Background()
 	store := repository.NewStore(pool)
 
-	earliest, done, err := store.StatementHistory(ctx, tenant, "2026-10-01")
+	today := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	earliest, done, err := store.StatementHistory(ctx, tenant, "2026-10-01", today)
 	if err != nil || earliest != "" || len(done) != 0 {
 		t.Fatalf("empty history: %q %v %v", earliest, done, err)
 	}
 	for _, rec := range []entity.StatementRecord{
 		{StatementDate: "2026-09-20", Status: entity.StatementFailed},
 		{StatementDate: "2026-10-02", Status: entity.StatementProcessed},
-		{StatementDate: "2026-10-03", Status: entity.StatementPartial},
+		{StatementDate: "2026-10-03", Status: entity.StatementPartial, ReceivedAt: today.Add(time.Hour)},
 		{StatementDate: "2026-10-04", Status: entity.StatementFailed},
+		{StatementDate: "2026-10-05", Status: entity.StatementPartial, ReceivedAt: today.Add(-time.Hour)},
+		{StatementDate: "2026-10-06", Status: entity.StatementPartial, ReceivedAt: today.Add(-time.Hour)},
+		{StatementDate: "2026-10-06", Status: entity.StatementFailed, ReceivedAt: today.Add(time.Hour)},
+		{StatementDate: "2026-10-07", Status: entity.StatementProcessed, ReceivedAt: today.Add(-48 * time.Hour)},
+		{StatementDate: "2026-10-07", Status: entity.StatementPartial, ReceivedAt: today.Add(-24 * time.Hour)},
 	} {
 		rec.TenantID, rec.Source = tenant, entity.StatementSourcePull
 		if err := store.RecordStatement(ctx, &rec); err != nil {
 			t.Fatal(err)
 		}
 	}
-	earliest, done, err = store.StatementHistory(ctx, tenant, "2026-10-01")
+	earliest, done, err = store.StatementHistory(ctx, tenant, "2026-10-01", today)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if earliest != "2026-09-20" || len(done) != 2 || !done["2026-10-02"] || !done["2026-10-03"] {
+	// 10-04 has no data yet and 10-05 was partial yesterday: both are pulled. 10-06 already had today's retry.
+	if earliest != "2026-09-20" || len(done) != 4 || !done["2026-10-02"] || !done["2026-10-03"] || !done["2026-10-06"] || !done["2026-10-07"] {
 		t.Fatalf("earliest %q done %v", earliest, done)
 	}
 }
@@ -224,7 +231,7 @@ func TestPG_FailedCommitHookRollsBackTheBatch(t *testing.T) {
 	p := NewProcessor(repository.NewStore(pool), nil, nil, WithOutbox(database.NewOutboxRepository(pool)))
 	lines := []entity.TradeLine{trade("T-1", "1", "10", "USD")}
 	events := func() (n int) {
-		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM outbox_messages WHERE convert_from(payload, 'UTF8')::jsonb->>'tenant_id' = $1`, tenant.String()).Scan(&n); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM outbox_messages WHERE topic = 'broker.rebate-events' AND convert_from(payload, 'UTF8')::jsonb->>'tenant_id' = $1`, tenant.String()).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

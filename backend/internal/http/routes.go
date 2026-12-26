@@ -42,4 +42,11 @@ func SetupRoutes(e *echo.Echo, handler *BrokerHandler, appLogger logger.Logger, 
 	brokers.POST("/:broker/statements", handler.UploadStatement, admin, access, adminaccess.RequireSuperAdmin())
 	brokers.POST("/:broker/statements/pull", handler.PullStatement, admin, access)
 	brokers.GET("/:broker/partners", handler.ListPartners, admin, access)
+	brokers.POST("/ingest-failures/:id/retry", handler.RetryIngestFailure, admin, access)
+
+	// A broker's own account may hand in a statement; only a super admin's approval turns it into money.
+	brokers.POST("/:broker/submissions", handler.SubmitStatement, admin, access)
+	brokers.GET("/:broker/submissions", handler.ListSubmissions, admin, access)
+	brokers.POST("/submissions/:id/approve", handler.ApproveSubmission, admin, access, adminaccess.RequireSuperAdmin())
+	brokers.POST("/submissions/:id/reject", handler.RejectSubmission, admin, access, adminaccess.RequireSuperAdmin())
 }
