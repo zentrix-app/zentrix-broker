@@ -83,9 +83,9 @@ func wrongCode(code string) string {
 
 func TestEmailCodeSignsIn(t *testing.T) {
 	h := newEmailHarness(t)
-	id := h.request(t, " LQDat57@gmail.com ")
+	id := h.request(t, " LAN@Example.com ")
 	sent := h.code(t)
-	if sent.to != "lqdat57@gmail.com" || len(sent.code) != 6 {
+	if sent.to != "lan@example.com" || len(sent.code) != 6 {
 		t.Fatalf("sent %+v", sent)
 	}
 	if status, _, loc := h.submit(t, url.Values{"login_id": {id}, "code": {wrongCode(sent.code)}}); status != http.StatusUnauthorized || loc != "" {
@@ -125,16 +125,16 @@ func TestEmailLoginHasNoShortcut(t *testing.T) {
 		t.Fatalf("GET with login_hint: %d", resp.StatusCode)
 	}
 	h.idp.sendCode = nil
-	if status, _, _ := h.submit(t, url.Values{"email": {"lqdat57@gmail.com"}}); status != http.StatusServiceUnavailable {
+	if status, _, _ := h.submit(t, url.Values{"email": {"lan@example.com"}}); status != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured mail must fail closed: %d", status)
 	}
 }
 
 func TestEmailCodeLimits(t *testing.T) {
 	h := newEmailHarness(t)
-	id := h.request(t, "lqdat57@gmail.com")
+	id := h.request(t, "lan@example.com")
 	sent := h.code(t)
-	if status, _, _ := h.submit(t, url.Values{"email": {"lqdat57@gmail.com"}}); status != http.StatusTooManyRequests {
+	if status, _, _ := h.submit(t, url.Values{"email": {"lan@example.com"}}); status != http.StatusTooManyRequests {
 		t.Fatalf("second code at once: %d", status)
 	}
 	for range loginCodeAttempts {
@@ -145,30 +145,30 @@ func TestEmailCodeLimits(t *testing.T) {
 	}
 
 	h.clock = h.clock.Add(2 * time.Minute)
-	id = h.request(t, "lqdat57@gmail.com")
+	id = h.request(t, "lan@example.com")
 	sent = h.code(t)
 	h.clock = h.clock.Add(loginCodeTTL + time.Second)
 	if status, _, _ := h.submit(t, url.Values{"login_id": {id}, "code": {sent.code}}); status != http.StatusUnauthorized {
 		t.Fatalf("expired code: %d", status)
 	}
 	for range loginPerEmail - 2 {
-		h.request(t, "lqdat57@gmail.com")
+		h.request(t, "lan@example.com")
 		h.clock = h.clock.Add(2 * time.Minute)
 	}
-	if status, _, _ := h.submit(t, url.Values{"email": {"lqdat57@gmail.com"}}); status != http.StatusTooManyRequests {
+	if status, _, _ := h.submit(t, url.Values{"email": {"lan@example.com"}}); status != http.StatusTooManyRequests {
 		t.Fatalf("hourly limit: %d", status)
 	}
 }
 
 func TestUnknownEmailLooksTheSame(t *testing.T) {
 	h := newEmailHarness(t)
-	_, known, _ := h.submit(t, url.Values{"email": {"lqdat57@gmail.com"}})
+	_, known, _ := h.submit(t, url.Values{"email": {"lan@example.com"}})
 	h.code(t)
-	_, unknown, _ := h.submit(t, url.Values{"email": {"nobody@gmail.com"}})
+	_, unknown, _ := h.submit(t, url.Values{"email": {"nobody@example.com"}})
 	clean := func(s, email string) string {
 		return strings.ReplaceAll(loginIDPattern.ReplaceAllString(s, ""), email, "")
 	}
-	if clean(known, "lqdat57@gmail.com") != clean(unknown, "nobody@gmail.com") {
+	if clean(known, "lan@example.com") != clean(unknown, "nobody@example.com") {
 		t.Fatal("the page tells which emails have an account")
 	}
 	select {
@@ -187,7 +187,7 @@ func TestOpenAPICannotStealOrLeakAnEmail(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
-		if strings.Contains(string(raw), "vanthang23032001@gmail.com") {
+		if strings.Contains(string(raw), "minh@example.com") {
 			t.Fatalf("full email in response: %s", raw)
 		}
 		return resp.StatusCode
@@ -195,14 +195,14 @@ func TestOpenAPICannotStealOrLeakAnEmail(t *testing.T) {
 	if s := steal(`{"client_id":"sim-minh","email":"thief@evil.example"}`); s != http.StatusBadRequest {
 		t.Fatalf("email moved: %d", s)
 	}
-	if s := steal(`{"client_id":"a","email":"vanthang23032001@gmail.com"}`); s != http.StatusBadRequest {
+	if s := steal(`{"client_id":"a","email":"minh@example.com"}`); s != http.StatusBadRequest {
 		t.Fatalf("email shared: %d", s)
 	}
 	// The UI sends the masked email back when it edits a client.
-	if s := steal(`{"client_id":"sim-minh","email":"v***1@gmail.com","name":"vanthang23032001"}`); s != http.StatusOK {
+	if s := steal(`{"client_id":"sim-minh","email":"m***h@example.com","name":"Minh"}`); s != http.StatusOK {
 		t.Fatalf("edit with masked email: %d", s)
 	}
-	if c, _ := h.state.Client("sim-minh"); c.Email != "vanthang23032001@gmail.com" {
+	if c, _ := h.state.Client("sim-minh"); c.Email != "minh@example.com" {
 		t.Fatalf("email is now %s", c.Email)
 	}
 	resp, err := http.Get(h.sim.URL + "/sim/state")
@@ -211,7 +211,7 @@ func TestOpenAPICannotStealOrLeakAnEmail(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	if strings.Contains(string(raw), "vanthang23032001@") || !strings.Contains(string(raw), "v***1@gmail.com") {
+	if strings.Contains(string(raw), "minh@") || !strings.Contains(string(raw), "m***h@example.com") {
 		t.Fatal("/sim/state must mask emails")
 	}
 }

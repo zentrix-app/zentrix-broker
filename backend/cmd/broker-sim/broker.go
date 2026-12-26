@@ -11,6 +11,8 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,7 @@ type Broker struct {
 	vault          *vaultClient // nil unless SIM_PAYOUT_* is set
 	adminToken     string       // opens /sim/*; empty closes it
 	openControls   bool         // local machine only: /sim/* needs no token
+	seedEmails     map[string]string
 }
 
 // rebatePerLotUSD is what the simulated broker pays per closed lot (spec example).
@@ -635,25 +638,50 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
 
-// seed creates the spec's example, each with a USD account: sim-minh is the
+// seedPeople is the spec's example, each with a USD account: sim-minh is the
 // broker's partner (the future F0); sim-lan (future F1), sim-hung and sim-mai (future F2)
 // are plain clients, their tier comes from referral codes inside Zentrix.
-// Emails are real inboxes so OTP mail arrives; seeding again updates old emails and names.
-func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
-	people := []clientRequest{
-		{ClientID: "sim-minh", Email: "vanthang23032001@gmail.com", Name: "vanthang23032001", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
-		{ClientID: "sim-lan", Email: "lqdat57@gmail.com", Name: "lqdat57", OpenAccount: "USD"},
-		{ClientID: "sim-hung", Email: "tramon110101@gmail.com", Name: "tramon110101", OpenAccount: "USD"},
-		{ClientID: "sim-mai", Email: "vanthang231101@gmail.com", Name: "vanthang231101", OpenAccount: "USD"},
+var seedPeople = []clientRequest{
+	{ClientID: "sim-minh", Email: "minh@example.com", Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
+	{ClientID: "sim-lan", Email: "lan@example.com", Name: "Lan", OpenAccount: "USD"},
+	{ClientID: "sim-hung", Email: "hung@example.com", Name: "Hung", OpenAccount: "USD"},
+	{ClientID: "sim-mai", Email: "mai@example.com", Name: "Mai", OpenAccount: "USD"},
+}
+
+// parseSeedEmails reads SIM_SEED_EMAILS, "sim-minh=a@b.c,sim-lan=d@e.f": real inboxes stay out of the code.
+func parseSeedEmails(raw string) (map[string]string, error) {
+	emails := map[string]string{}
+	if strings.TrimSpace(raw) == "" {
+		return emails, nil
 	}
+	for _, pair := range strings.Split(raw, ",") {
+		id, email, _ := strings.Cut(strings.TrimSpace(pair), "=")
+		if !slices.ContainsFunc(seedPeople, func(p clientRequest) bool { return p.ClientID == id }) {
+			return nil, fmt.Errorf("SIM_SEED_EMAILS: unknown client %q", id)
+		}
+		if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
+			return nil, fmt.Errorf("SIM_SEED_EMAILS: invalid email for %s", id)
+		}
+		emails[id] = email
+	}
+	return emails, nil
+}
+
+// seed creates seedPeople with the emails of SIM_SEED_EMAILS, so sign-in codes reach a real inbox.
+// Seeding again moves an existing client only to an email set there.
+func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 	var out []map[string]any
 	updated := []string{}
-	for _, p := range people {
+	for _, p := range seedPeople {
+		email, custom := b.seedEmails[p.ClientID]
+		if custom {
+			p.Email = email
+		}
 		if old, exists := b.state.Client(p.ClientID); exists {
-			if old.Email == p.Email && old.Name == p.Name {
+			if !custom || old.Email == email {
 				continue
 			}
-			old.Email, old.Name = p.Email, p.Name
+			old.Email = email
 			if _, err := b.state.UpsertClient(*old); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return

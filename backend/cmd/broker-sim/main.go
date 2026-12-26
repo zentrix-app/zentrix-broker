@@ -106,7 +106,12 @@ func serve() error {
 	if adminToken == "" && !idp.insecurePicker {
 		log.Print("/sim/* is off: set SIM_ADMIN_TOKEN (>= 32 characters)")
 	}
+	seedEmails, err := parseSeedEmails(os.Getenv("SIM_SEED_EMAILS"))
+	if err != nil {
+		return err
+	}
 	broker := &Broker{
+		seedEmails:     seedEmails,
 		adminToken:     adminToken,
 		openControls:   idp.insecurePicker && adminToken == "",
 		state:          state,
