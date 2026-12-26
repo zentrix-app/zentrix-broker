@@ -17,7 +17,12 @@ const docTemplate = `{
     "paths": {
         "/brokers/reports/csv": {
             "post": {
-                "description": "Admin upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).",
                 "consumes": [
                     "multipart/form-data"
                 ],
@@ -76,18 +81,19 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     },
+                    "403": {
+                        "description": "Not a SUPER_ADMIN",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
                     "503": {
-                        "description": "Database or Kafka unavailable, retry",
+                        "description": "Database or event bus unavailable, retry",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ]
+                }
             }
         },
         "/brokers/webhooks/{broker}": {
@@ -168,7 +174,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Database or Kafka unavailable, retry",
+                        "description": "Database or event bus unavailable, retry",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
@@ -178,6 +184,11 @@ const docTemplate = `{
         },
         "/brokers/{broker}/partners": {
             "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "description": "Clients the broker reports as partner / IB, with their Zentrix membership if they have logged in. A hint for creating the tenant's F0; it never changes the tree.",
                 "produces": [
                     "application/json"
@@ -218,23 +229,35 @@ const docTemplate = `{
                             ]
                         }
                     },
+                    "403": {
+                        "description": "Tenant outside the admin's scope",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
                     "404": {
                         "description": "Unknown broker",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
+                    },
+                    "503": {
+                        "description": "Database unavailable or not migrated, retry",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
                     }
-                },
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ]
+                }
             }
         },
         "/brokers/{broker}/statements": {
             "post": {
-                "description": "Admin uploads a broker's daily statement. Lines are idempotent, so re-uploading a day is safe. Totals must match the lines or nothing is applied.",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN only: the content credits member balances. Uploads a broker's daily statement. Lines are idempotent, so re-uploading a day is safe. Totals must match the lines or nothing is applied.",
                 "consumes": [
                     "application/json"
                 ],
@@ -289,23 +312,35 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     },
+                    "403": {
+                        "description": "Not a SUPER_ADMIN",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
                     "404": {
                         "description": "Unknown broker",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
+                    },
+                    "503": {
+                        "description": "Database unavailable or not migrated, retry",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
                     }
-                },
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ]
+                }
             }
         },
         "/brokers/{broker}/statements/pull": {
             "post": {
-                "description": "Admin triggers a pull of one day's statement from the broker's statement endpoint (normally done daily by the scheduler).",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN, or an OPERATOR with access to the tenant, triggers a pull of one day's statement from the broker's statement endpoint (normally done daily by the scheduler).",
                 "produces": [
                     "application/json"
                 ],
@@ -355,24 +390,31 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     },
+                    "403": {
+                        "description": "Tenant outside the admin's scope",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
                     "404": {
                         "description": "No statement source for this broker",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     },
+                    "409": {
+                        "description": "Broker connection is disabled",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
                     "503": {
-                        "description": "Broker endpoint, database or Kafka unavailable",
+                        "description": "Broker endpoint, database or event bus unavailable",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
                     }
-                },
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ]
+                }
             }
         },
         "/health": {
@@ -632,6 +674,17 @@ const docTemplate = `{
                 }
             }
         },
+        "response.FieldError": {
+            "type": "object",
+            "properties": {
+                "field": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                }
+            }
+        },
         "response.ResponseModel": {
             "type": "object",
             "properties": {
@@ -639,11 +692,20 @@ const docTemplate = `{
                 "error": {
                     "type": "string"
                 },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/response.FieldError"
+                    }
+                },
                 "message": {
                     "type": "string"
                 },
                 "status_code": {
                     "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
                 }
             }
         },

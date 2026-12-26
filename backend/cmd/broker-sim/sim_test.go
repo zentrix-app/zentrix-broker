@@ -28,6 +28,7 @@ type harness struct {
 	received []brokerv1.WebhookEnvelope
 	state    *State
 	broker   *Broker
+	idp      *IdP
 }
 
 func newHarness(t *testing.T) *harness {
@@ -63,9 +64,11 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	idp.insecurePicker = true // email sign-in has its own tests
+	h.idp = idp
 	h.broker = &Broker{
 		state: h.state, webhookURL: h.zentrix.URL, webhookSecret: secret,
-		statementToken: "tok", http: h.zentrix.Client(), now: time.Now,
+		statementToken: "tok", openControls: true, http: h.zentrix.Client(), now: time.Now,
 	}
 	idp.Register(mux)
 	h.broker.Register(mux)
@@ -133,7 +136,7 @@ func TestSSOWithTheLibrariesAuthSvcUses(t *testing.T) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "Trần Văn Hùng") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "Hung") {
 		t.Fatalf("login page: %d", resp.StatusCode)
 	}
 
@@ -174,7 +177,7 @@ func TestSSOWithTheLibrariesAuthSvcUses(t *testing.T) {
 		EmailVerified bool   `json:"email_verified"`
 	}
 	_ = idToken.Claims(&claims)
-	if idToken.Subject != "sim-hung" || idToken.Nonce != "nonce-1" || claims.Email != "hung@sim.local" || !claims.EmailVerified {
+	if idToken.Subject != "sim-hung" || idToken.Nonce != "nonce-1" || claims.Email != "hung@example.com" || !claims.EmailVerified {
 		t.Fatalf("id_token sub=%s nonce=%s claims=%+v", idToken.Subject, idToken.Nonce, claims)
 	}
 
@@ -219,8 +222,8 @@ func TestIdPRefusesBadRequests(t *testing.T) {
 func TestSeedPushesSignedWebhooksBrokerSvcAccepts(t *testing.T) {
 	h := newHarness(t)
 	h.post(t, "/sim/seed", nil)
-	if len(h.received) != 3 {
-		t.Fatalf("webhooks received %d, want 3", len(h.received))
+	if len(h.received) != 4 {
+		t.Fatalf("webhooks received %d, want 4", len(h.received))
 	}
 	for _, env := range h.received {
 		if len(env.Events) != 2 || env.Events[0].EventType != brokerv1.EventClientUpsert || env.Events[1].EventType != brokerv1.EventAccountUpsert {
@@ -233,8 +236,43 @@ func TestSeedPushesSignedWebhooksBrokerSvcAccepts(t *testing.T) {
 	}
 	// Seeding twice creates nothing new.
 	h.post(t, "/sim/seed", nil)
-	if len(h.received) != 3 {
+	if len(h.received) != 4 {
 		t.Fatal("seed must be idempotent")
+	}
+}
+
+func TestSeedMovesOnlyConfiguredEmails(t *testing.T) {
+	h := newHarness(t)
+	old := Client{ClientID: "sim-minh", Email: "minh@old.example", EmailVerified: true, Name: "Old name", IsPartner: true, PartnerCode: "P-MINH", Wallet: "0x01"}
+	if _, err := h.state.UpsertClient(old); err != nil {
+		t.Fatal(err)
+	}
+	// Without a configured email the defaults must not replace a working inbox.
+	h.post(t, "/sim/seed", nil)
+	if got, _ := h.state.Client("sim-minh"); *got != old {
+		t.Fatalf("client %+v, want %+v", *got, old)
+	}
+	h.broker.seedEmails = map[string]string{"sim-minh": "minh@inbox.example"}
+	h.post(t, "/sim/seed", nil)
+	want := old
+	want.Email = "minh@inbox.example"
+	if got, _ := h.state.Client("sim-minh"); *got != want {
+		t.Fatalf("client %+v, want %+v", *got, want)
+	}
+}
+
+func TestParseSeedEmails(t *testing.T) {
+	got, err := parseSeedEmails(" sim-minh=a@x.example, sim-mai=b@x.example")
+	if err != nil || len(got) != 2 || got["sim-minh"] != "a@x.example" || got["sim-mai"] != "b@x.example" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, err := parseSeedEmails(""); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v, %v", got, err)
+	}
+	for _, raw := range []string{"sim-minh", "sim-minh=", "sim-minh=nope", "sim-other=a@x.example", "sim-minh=a@x.example,"} {
+		if _, err := parseSeedEmails(raw); err == nil {
+			t.Errorf("%q was accepted", raw)
+		}
 	}
 }
 
@@ -258,8 +296,8 @@ func TestDroppedWebhookIsRecoveredByStatementWithClawback(t *testing.T) {
 	// One trade delivered, one dropped (the broker's webhook failed).
 	h.post(t, "/sim/trades", map[string]any{"account_number": acc, "lots": "125", "close_time": day + "T09:00:00Z"})
 	h.post(t, "/sim/trades", map[string]any{"account_number": acc, "lots": "1.5", "close_time": day + "T10:00:00Z", "drop_webhook": true})
-	if len(h.received) != 4 {
-		t.Fatalf("webhooks %d, want 3 seed + 1 trade", len(h.received))
+	if len(h.received) != 5 {
+		t.Fatalf("webhooks %d, want 4 seed + 1 trade", len(h.received))
 	}
 
 	var delivered *Trade
@@ -280,7 +318,7 @@ func TestDroppedWebhookIsRecoveredByStatementWithClawback(t *testing.T) {
 	if err := st.ValidateHeader(); err != nil {
 		t.Fatalf("statement would be rejected by broker-svc: %v", err)
 	}
-	if len(st.Trades) != 2 || len(st.Clawbacks) != 1 || len(st.Accounts) != 3 || len(st.Clients) != 3 {
+	if len(st.Trades) != 2 || len(st.Clawbacks) != 1 || len(st.Accounts) != 4 || len(st.Clients) != 4 {
 		t.Fatalf("statement trades %d clawbacks %d accounts %d clients %d", len(st.Trades), len(st.Clawbacks), len(st.Accounts), len(st.Clients))
 	}
 	for _, tr := range st.Trades {

@@ -37,6 +37,9 @@ type (
 var (
 	AccountTypeFor = brokerv1.AccountTypeFor
 	ToUsd          = brokerv1.ToUsd
+
+	ParseStatementDate = brokerv1.ParseStatementDate
+	SaneNumber         = brokerv1.SaneNumber
 )
 
 // BrokerHealthResponse represents health check status of broker-svc.

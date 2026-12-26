@@ -11,7 +11,7 @@ import { CreateClientModal } from './components/users/CreateClientModal';
 import { Brand } from './components/ui';
 
 const ACCOUNT_KEY = 'zentrix-sim.account';
-const defaultBalance = (a: Account) => (a.currency === 'USC' ? '1000000' : '10000');
+const defaultBalance = (a: Account) => (a.currency === 'USC' ? '1000000000' : '10000000');
 
 export const App: React.FC = () => {
   const [accountNumber, setAccountNumber] = useState<string | null>(

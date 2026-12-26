@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +18,7 @@ import (
 	"github.com/zentrix-app/zentrix-broker/pkg/core/security"
 	"github.com/zentrix-app/zentrix-broker/internal/config"
 	"github.com/zentrix-app/zentrix-broker/internal/http"
+	"github.com/zentrix-app/zentrix-broker/internal/registry"
 	"github.com/zentrix-app/zentrix-broker/internal/repository"
 	"github.com/zentrix-app/zentrix-broker/internal/service"
 )
@@ -31,9 +33,10 @@ type Module struct {
 	handler      *http.BrokerHandler
 	puller       *service.StatementPuller
 	outboxWorker *database.OutboxWorker
+	brokers      *registry.Registry
 
-	stopPull context.CancelFunc
-	pullDone chan struct{}
+	stopWorkers context.CancelFunc
+	workersDone chan struct{}
 }
 
 var _ app.Module = (*Module)(nil)
@@ -83,6 +86,13 @@ func New(opts ...Option) (*Module, error) {
 		return nil, fmt.Errorf("init jwt verifier: %w", err)
 	}
 
+	var cipher *security.Cipher
+	if cfg.DataEncryptionKey != "" {
+		if cipher, err = security.NewCipherFromBase64(cfg.DataEncryptionKey); err != nil {
+			return nil, fmt.Errorf("DATA_ENCRYPTION_KEY: %w", err)
+		}
+	}
+
 	var pool *pgxpool.Pool
 	var poolOwned bool
 	if opt.pool != nil {
@@ -110,6 +120,16 @@ func New(opts ...Option) (*Module, error) {
 		appLogger.Info("database connected successfully")
 	}
 
+	connections := repository.NewBrokerConnectionRepository(pool)
+	brokers := registry.New(cfg, connections, cipher, appLogger)
+	// Serving env entries without knowing which tenants are suspended would not be safe.
+	if err := brokers.Refresh(context.Background()); err != nil {
+		if poolOwned {
+			_ = database.CloseDatabase(pool)
+		}
+		return nil, fmt.Errorf("load broker connections: %w", err)
+	}
+
 	// A private bus has no subscribers here and would lose events; without a shared bus they stay PENDING.
 	pub := opt.pub
 	if pub == nil {
@@ -125,22 +145,20 @@ func New(opts ...Option) (*Module, error) {
 	}
 
 	processor := service.NewProcessor(repository.NewStore(pool), pub, appLogger, procOpts...)
-	sources := make(map[string]service.StatementSource, len(cfg.Statements))
-	for code, s := range cfg.Statements {
-		sources[code] = service.StatementSource{Code: code, TenantID: s.TenantID, URL: s.URL, Token: s.Token}
-	}
+	submissions := service.NewSubmissions(repository.NewSubmissionRepository(pool), processor)
 	puller := &service.StatementPuller{
-		Sources:     sources,
-		Fetcher:     service.HTTPFetcher{},
+		Sources:     brokers,
+		Fetcher:     service.HTTPFetcher{Guarded: service.NewGuardedClient(cfg.Local)},
 		Processor:   processor,
 		PullHourUTC: cfg.StatementPullHourUTC,
 		Logger:      appLogger,
+		AutoPull:    connections.StatementAutoPull,
 	}
-	if len(sources) == 0 {
-		appLogger.Warn("BROKER_STATEMENT_SOURCES is empty: no daily statement will be pulled")
+	if len(cfg.Statements) == 0 {
+		appLogger.Warn("BROKER_STATEMENT_SOURCES is empty: only brokers from broker_connections are pulled daily")
 	}
 	if len(cfg.Webhooks) == 0 {
-		appLogger.Warn("BROKER_WEBHOOK_SECRETS is empty: every broker webhook will be rejected")
+		appLogger.Warn("BROKER_WEBHOOK_SECRETS is empty: only brokers from broker_connections can send webhooks")
 	}
 
 	return &Module{
@@ -149,9 +167,10 @@ func New(opts ...Option) (*Module, error) {
 		pool:         pool,
 		poolOwned:    poolOwned,
 		jwtManager:   jwtManager,
-		handler:      http.NewBrokerHandler(processor, puller, cfg.Tenants, appLogger),
+		handler:      http.NewBrokerHandler(processor, puller, submissions, brokers, http.NewAuditor(pool), appLogger),
 		puller:       puller,
 		outboxWorker: outboxWorker,
+		brokers:      brokers,
 	}, nil
 }
 
@@ -167,20 +186,23 @@ func (m *Module) ServerConfig() app.Config {
 }
 
 func (m *Module) Mount(e *echo.Echo) {
-	http.SetupRoutes(e, m.handler, m.log, m.jwtManager, m.cfg.Webhooks)
+	http.SetupRoutes(e, m.handler, m.log, m.jwtManager, m.brokers, http.AdminAccess(m.pool, m.log))
 }
 
-// Start pulls yesterday's statement of every source, once a day.
+// Start refreshes the broker connections and pulls yesterday's statement of every source, once a day.
 func (m *Module) Start(ctx context.Context) error {
 	if m.outboxWorker != nil {
 		m.outboxWorker.Start(ctx)
 	}
-	pullCtx, cancel := context.WithCancel(ctx)
-	m.stopPull = cancel
-	m.pullDone = make(chan struct{})
+	workCtx, cancel := context.WithCancel(ctx)
+	m.stopWorkers = cancel
+	m.workersDone = make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { m.brokers.Run(workCtx, m.cfg.ConnectionRefresh) })
+	wg.Go(func() { m.puller.Run(workCtx, 15*time.Minute) })
 	go func() {
-		defer close(m.pullDone)
-		m.puller.Run(pullCtx, 15*time.Minute)
+		wg.Wait()
+		close(m.workersDone)
 	}()
 	return nil
 }
@@ -190,12 +212,12 @@ func (m *Module) Stop(ctx context.Context) error {
 		m.outboxWorker.Stop()
 	}
 	var errs []error
-	if m.stopPull != nil {
-		m.stopPull()
+	if m.stopWorkers != nil {
+		m.stopWorkers()
 		select {
-		case <-m.pullDone:
+		case <-m.workersDone:
 		case <-ctx.Done():
-			errs = append(errs, fmt.Errorf("statement pull did not stop: %w", ctx.Err()))
+			errs = append(errs, fmt.Errorf("broker workers did not stop: %w", ctx.Err()))
 		}
 	}
 	if m.poolOwned && m.pool != nil {

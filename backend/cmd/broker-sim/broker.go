@@ -11,6 +11,8 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +33,9 @@ type Broker struct {
 	market         *Market
 	log            *deliveryLog
 	vault          *vaultClient // nil unless SIM_PAYOUT_* is set
+	adminToken     string       // opens /sim/*; empty closes it
+	openControls   bool         // local machine only: /sim/* needs no token
+	seedEmails     map[string]string
 }
 
 // rebatePerLotUSD is what the simulated broker pays per closed lot (spec example).
@@ -41,6 +46,18 @@ func (b *Broker) Register(mux *http.ServeMux) {
 		b.market = NewMarket(b.now)
 	}
 	b.deliveries()
+
+	// Pull direction: Zentrix fetches the daily statement.
+	mux.HandleFunc("GET /statements", b.statement)
+	mux.HandleFunc("GET /health", b.health)
+
+	// Every /sim/ route sits behind the operator token, so a new one cannot be left open.
+	controls := http.NewServeMux()
+	b.registerControls(controls)
+	mux.Handle("/sim/", b.requireOperator(controls))
+}
+
+func (b *Broker) registerControls(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sim/config", b.getConfig)
 	mux.HandleFunc("PUT /sim/config", b.putConfig)
 	mux.HandleFunc("GET /sim/webhooks", b.listWebhooks)
@@ -58,11 +75,7 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /sim/clients/{id}/wallet", b.putWallet)
 	mux.HandleFunc("POST /sim/clients/{id}/payouts", b.createPayout)
 
-	// Pull direction: Zentrix fetches the daily statement.
-	mux.HandleFunc("GET /statements", b.statement)
-	mux.HandleFunc("GET /health", b.health)
-
-	// Simulator controls (local only, no auth).
+	// Simulator controls.
 	mux.HandleFunc("GET /sim/state", b.getState)
 	mux.HandleFunc("GET /sim/statements", b.simStatement)
 	mux.HandleFunc("POST /sim/seed", b.seed)
@@ -71,6 +84,37 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sim/trades", b.createTrades)
 	mux.HandleFunc("POST /sim/clawbacks", b.createClawback)
 	mux.HandleFunc("POST /sim/push-all", b.pushAll)
+	mux.HandleFunc("PUT /sim/balances", b.putBalances)
+	mux.HandleFunc("GET /sim/payouts", b.listPayouts)
+}
+
+type balancesRequest struct {
+	// AccountNumber limits the change to one account; empty sets every account.
+	AccountNumber string `json:"account_number"`
+	BalanceUSD    string `json:"balance_usd"`
+}
+
+// putBalances tops accounts up to a balance; open positions are left as they are.
+func (b *Broker) putBalances(w http.ResponseWriter, r *http.Request) {
+	var req balancesRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	usd := initialBalanceUSD
+	if req.BalanceUSD != "" {
+		v, err := decimal.NewFromString(req.BalanceUSD)
+		if err != nil || v.IsNegative() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "balance_usd must be a non-negative number"})
+			return
+		}
+		usd = v
+	}
+	accounts, err := b.state.SetBalances(req.AccountNumber, usd)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"balance_usd": usd, "accounts": accounts})
 }
 
 // --- push ---
@@ -173,9 +217,20 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	if req.Name == "" {
 		req.Name = req.Email
 	}
+	// This API has no auth and the email receives sign-in codes, so it can never be moved to another inbox here.
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if old, exists := b.state.Client(req.ClientID); exists {
+		if email != old.Email && email != maskEmail(old.Email) {
+			return nil, fmt.Errorf("the email of an existing client cannot be changed")
+		}
+		email = old.Email
+	}
+	if owner, taken := b.state.ClientByEmail(email); taken && owner.ClientID != req.ClientID {
+		return nil, fmt.Errorf("email is already used by another client")
+	}
 	verified := req.EmailVerified == nil || *req.EmailVerified
 	client, err := b.state.UpsertClient(Client{
-		ClientID: req.ClientID, Email: strings.ToLower(req.Email), EmailVerified: verified,
+		ClientID: req.ClientID, Email: email, EmailVerified: verified,
 		Name: req.Name, IsPartner: req.IsPartner, PartnerCode: req.PartnerCode,
 	})
 	if err != nil {
@@ -183,7 +238,7 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	}
 
 	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, client.upsert())}
-	out := map[string]any{"client": client}
+	out := map[string]any{"client": client.masked()}
 	if req.OpenAccount != "" {
 		acc, err := b.state.OpenAccount(client.ClientID, brokerv1.PlatformMT5, strings.ToUpper(req.OpenAccount))
 		if err != nil {
@@ -583,18 +638,55 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
 
-// seed creates the spec's example, each with a USD account: Minh is the
-// broker's partner (the future F0); Lan (future F1) and Hùng (future F2) are
-// plain clients, their tier comes from referral codes inside Zentrix.
-func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
-	people := []clientRequest{
-		{ClientID: "sim-minh", Email: "minh@sim.local", Name: "Nguyễn Văn Minh", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
-		{ClientID: "sim-lan", Email: "lan@sim.local", Name: "Trần Thị Lan", OpenAccount: "USD"},
-		{ClientID: "sim-hung", Email: "hung@sim.local", Name: "Trần Văn Hùng", OpenAccount: "USD"},
+// seedPeople is the spec's example, each with a USD account: sim-minh is the
+// broker's partner (the future F0); sim-lan (future F1), sim-hung and sim-mai (future F2)
+// are plain clients, their tier comes from referral codes inside Zentrix.
+var seedPeople = []clientRequest{
+	{ClientID: "sim-minh", Email: "minh@example.com", Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
+	{ClientID: "sim-lan", Email: "lan@example.com", Name: "Lan", OpenAccount: "USD"},
+	{ClientID: "sim-hung", Email: "hung@example.com", Name: "Hung", OpenAccount: "USD"},
+	{ClientID: "sim-mai", Email: "mai@example.com", Name: "Mai", OpenAccount: "USD"},
+}
+
+// parseSeedEmails reads SIM_SEED_EMAILS, "sim-minh=a@b.c,sim-lan=d@e.f": real inboxes stay out of the code.
+func parseSeedEmails(raw string) (map[string]string, error) {
+	emails := map[string]string{}
+	if strings.TrimSpace(raw) == "" {
+		return emails, nil
 	}
+	for _, pair := range strings.Split(raw, ",") {
+		id, email, _ := strings.Cut(strings.TrimSpace(pair), "=")
+		if !slices.ContainsFunc(seedPeople, func(p clientRequest) bool { return p.ClientID == id }) {
+			return nil, fmt.Errorf("SIM_SEED_EMAILS: unknown client %q", id)
+		}
+		if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email {
+			return nil, fmt.Errorf("SIM_SEED_EMAILS: invalid email for %s", id)
+		}
+		emails[id] = email
+	}
+	return emails, nil
+}
+
+// seed creates seedPeople with the emails of SIM_SEED_EMAILS, so sign-in codes reach a real inbox.
+// Seeding again moves an existing client only to an email set there.
+func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 	var out []map[string]any
-	for _, p := range people {
-		if _, exists := b.state.Client(p.ClientID); exists {
+	updated := []string{}
+	for _, p := range seedPeople {
+		email, custom := b.seedEmails[p.ClientID]
+		if custom {
+			p.Email = email
+		}
+		if old, exists := b.state.Client(p.ClientID); exists {
+			if !custom || old.Email == email {
+				continue
+			}
+			old.Email = email
+			if _, err := b.state.UpsertClient(*old); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			updated = append(updated, p.ClientID)
 			continue
 		}
 		res, err := b.addClient(withSource(r.Context(), "seed"), p)
@@ -604,13 +696,43 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, res)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"created": out})
+	writeJSON(w, http.StatusOK, map[string]any{"created": out, "updated": updated})
 }
 
 func (b *Broker) getState(w http.ResponseWriter, _ *http.Request) {
 	b.state.mu.Lock()
 	defer b.state.mu.Unlock()
-	writeJSON(w, http.StatusOK, b.state)
+	raw, err := json.Marshal(b.state)
+	var out map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	// Never hand out full inbox addresses.
+	clients := map[string]Client{}
+	for id, c := range b.state.Clients {
+		clients[id] = c.masked()
+	}
+	if err == nil {
+		out["clients"], err = json.Marshal(clients)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (c Client) masked() Client {
+	c.Email = maskEmail(c.Email)
+	return c
+}
+
+func maskEmail(email string) string {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || len(local) < 3 {
+		return "***@" + domain
+	}
+	return local[:1] + "***" + local[len(local)-1:] + "@" + domain
 }
 
 func (b *Broker) health(w http.ResponseWriter, _ *http.Request) {

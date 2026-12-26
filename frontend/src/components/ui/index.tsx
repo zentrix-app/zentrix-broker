@@ -122,18 +122,25 @@ export const ErrorBanner: React.FC<{ text: string; onRetry?: () => void }> = ({ 
   </div>
 );
 
-/** Product mark: a Z stroke on the accent square. */
+/** Zentrix icon, shared with the favicon. */
 export const LogoMark: React.FC<{ className?: string }> = ({ className }) => (
-  <svg viewBox="0 0 24 24" aria-hidden="true" className={className ?? 'size-7'}>
-    <rect width="24" height="24" rx="6" fill="rgb(var(--primary))" />
-    <path d="M7 8h10l-10 8h10" stroke="#fff" strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
+  <img src="/favicon.svg" alt="" width={32} height={32} className={cn('size-8 shrink-0', className)} />
 );
 
-export const Brand: React.FC<{ onClick?: () => void; nameClass?: string }> = ({ onClick, nameClass = 'hidden sm:inline' }) => (
-  <button type="button" onClick={onClick} aria-label="Zentrix Sim Broker" className="flex h-9 min-w-9 shrink-0 items-center gap-2 rounded-lg">
-    <LogoMark />
-    <span className={cn('whitespace-nowrap text-sm font-semibold', nameClass)}>Zentrix Sim Broker</span>
+const brandSwitch = {
+  sm: { mark: 'sm:hidden', full: 'hidden sm:flex', suffix: '' },
+  // The terminal header is tight at 1280px, so the suffix waits for 2xl.
+  xl: { mark: 'xl:hidden', full: 'hidden xl:flex', suffix: 'hidden 2xl:inline' },
+};
+
+/** Zentrix wordmark from the `fullFrom` breakpoint up, icon only below it. */
+export const Brand: React.FC<{ onClick?: () => void; fullFrom?: keyof typeof brandSwitch }> = ({ onClick, fullFrom = 'sm' }) => (
+  <button type="button" onClick={onClick} aria-label="Zentrix Sim Broker" className="flex h-9 min-w-9 shrink-0 items-center rounded-lg">
+    <LogoMark className={brandSwitch[fullFrom].mark} />
+    <span className={cn('items-center gap-2', brandSwitch[fullFrom].full)}>
+      <img src="/logo.svg" alt="" width={129} height={20} className="h-5 w-auto" />
+      <span className={cn('whitespace-nowrap text-sm font-medium text-muted', brandSwitch[fullFrom].suffix)}>Sim Broker</span>
+    </span>
   </button>
 );
 

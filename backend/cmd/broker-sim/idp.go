@@ -38,8 +38,13 @@ type IdP struct {
 	keyID        string
 	now          func() time.Time
 
-	mu    sync.Mutex
-	codes map[string]*authCode
+	sendCode       codeSender // nil: email sign-in is not configured
+	insecurePicker bool       // local scripts only: sign in as any client without a code
+
+	mu     sync.Mutex
+	codes  map[string]*authCode
+	logins map[string]*pendingLogin
+	sent   map[string][]time.Time
 }
 
 type authCode struct {
@@ -70,6 +75,7 @@ func NewIdPWithKeyFile(issuer, clientID, clientSecret string, redirects []string
 		issuer: strings.TrimRight(issuer, "/"), clientID: clientID, clientSecret: clientSecret,
 		redirects: allowed, state: st, key: key, keyID: keyID,
 		now: time.Now, codes: map[string]*authCode{},
+		logins: map[string]*pendingLogin{}, sent: map[string][]time.Time{},
 	}, nil
 }
 
@@ -178,8 +184,8 @@ button{padding:8px 14px;margin:4px 0;cursor:pointer}li{margin:6px 0}small{color:
 {{else}}<li><small>Chưa có khách. Tạo bằng POST /sim/clients hoặc POST /sim/seed.</small></li>{{end}}</ul>
 </form></body></html>`))
 
-// authorize shows the client picker, or (with login_hint, for scripts and the
-// `login` command) signs that client in directly.
+// authorize signs a client in with a code sent to their email. With the
+// insecure picker (local only) it lists the clients and honours login_hint.
 func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
@@ -203,26 +209,32 @@ func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// GET: the OIDC client_id is "client_id"; login_hint signs in directly.
-	// POST (picker form): the button sends the chosen broker client as
-	// "client_id" and the OIDC client_id comes back as "oidc_client_id".
-	sub := q.Get("login_hint")
-	if r.Method == http.MethodPost {
-		sub = r.PostForm.Get("client_id")
-	}
-	if sub == "" {
-		hidden := map[string]string{}
-		for _, k := range []string{"redirect_uri", "response_type", "state", "nonce", "code_challenge", "code_challenge_method", "scope"} {
-			hidden[k] = q.Get(k)
-		}
-		hidden["oidc_client_id"] = q.Get("client_id")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = loginPage.Execute(w, map[string]any{"Clients": p.state.ClientList(), "Hidden": hidden})
-		return
-	}
-	if r.Method == http.MethodPost && q.Get("oidc_client_id") != p.clientID {
+	// Every form carries the OIDC client_id as "oidc_client_id"; the picker's
+	// button uses "client_id" for the chosen broker client.
+	if r.Method == http.MethodPost && r.PostForm.Get("oidc_client_id") != p.clientID {
 		http.Error(w, "unknown client_id", http.StatusBadRequest)
 		return
+	}
+	hidden := map[string]string{"oidc_client_id": p.clientID}
+	for _, k := range []string{"redirect_uri", "response_type", "state", "nonce", "code_challenge", "code_challenge_method", "scope"} {
+		hidden[k] = q.Get(k)
+	}
+	sub := ""
+	if p.insecurePicker {
+		sub = q.Get("login_hint")
+		if r.Method == http.MethodPost {
+			sub = r.PostForm.Get("client_id")
+		}
+		if sub == "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_ = loginPage.Execute(w, map[string]any{"Clients": p.state.ClientList(), "Hidden": hidden})
+			return
+		}
+	} else {
+		var done bool
+		if sub, done = p.emailLogin(w, r, hidden); !done {
+			return
+		}
 	}
 	if _, ok := p.state.Client(sub); !ok {
 		http.Error(w, "unknown client "+sub, http.StatusBadRequest)

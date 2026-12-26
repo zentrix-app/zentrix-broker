@@ -296,7 +296,7 @@ func TestPullerFetchesYesterdayOnceAfterHour(t *testing.T) {
 	p, _, pub := newTestProcessor()
 	now := time.Date(2026, 10, 23, 1, 0, 0, 0, time.UTC)
 	puller := &StatementPuller{
-		Sources:     map[string]StatementSource{"exness": {Code: "exness", TenantID: exness, URL: srv.URL, Token: "tok"}},
+		Sources:     staticSources{"exness": {Code: "exness", TenantID: exness, URL: srv.URL, Token: "tok"}},
 		Fetcher:     HTTPFetcher{Client: srv.Client()},
 		Processor:   p,
 		PullHourUTC: 2,
@@ -315,10 +315,10 @@ func TestPullerFetchesYesterdayOnceAfterHour(t *testing.T) {
 	}
 
 	// Manual re-pull of any day is allowed.
-	if _, err := puller.PullNow(context.Background(), "exness", "2026-10-20"); err != nil {
+	if _, err := puller.PullNow(context.Background(), exness, "exness", "2026-10-20"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := puller.PullNow(context.Background(), "xm", "2026-10-20"); !errors.Is(err, ErrUnknownSource) {
+	if _, err := puller.PullNow(context.Background(), exness, "xm", "2026-10-20"); !errors.Is(err, ErrUnknownSource) {
 		t.Fatalf("unknown source: %v", err)
 	}
 }
@@ -338,7 +338,7 @@ func TestPullerRetriesAfterFailure(t *testing.T) {
 
 	p, store, _ := newTestProcessor()
 	puller := &StatementPuller{
-		Sources:   map[string]StatementSource{"exness": {Code: "exness", TenantID: exness, URL: srv.URL, Token: "tok"}},
+		Sources:   staticSources{"exness": {Code: "exness", TenantID: exness, URL: srv.URL, Token: "tok"}},
 		Fetcher:   HTTPFetcher{Client: srv.Client()},
 		Processor: p,
 		now:       func() time.Time { return time.Date(2026, 10, 23, 5, 0, 0, 0, time.UTC) },
@@ -404,10 +404,10 @@ func TestProcessor_WithOutbox_StatementBatch(t *testing.T) {
 		t.Fatalf("expected 2 accepted, got %d accepted, %d rejected", res.Accepted, res.Rejected)
 	}
 
-	if len(outbox.saved) != 2 {
-		t.Fatalf("expected 2 outbox messages saved, got %d", len(outbox.saved))
+	if len(outbox.saved) != 3 || outbox.saved[2].Topic != contracts.TopicPartnerEvents {
+		t.Fatalf("expected 2 trades then the partner event, got %d messages", len(outbox.saved))
 	}
-	for i, m := range outbox.saved {
+	for i, m := range outbox.saved[:2] {
 		if m.Service != contracts.ServiceBroker {
 			t.Errorf("msg %d expected service %s, got %s", i, contracts.ServiceBroker, m.Service)
 		}

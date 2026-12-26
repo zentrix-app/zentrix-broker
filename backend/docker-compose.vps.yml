@@ -10,6 +10,12 @@ services:
         required: false
     environment:
       SIM_STATE_FILE: /app/data/.sim-state.json
+      # Opens /sim/*; the deploy stops here when it is missing instead of starting without it.
+      SIM_ADMIN_TOKEN: ${SIM_ADMIN_TOKEN:?set SIM_ADMIN_TOKEN, at least 32 characters}
+      SIM_INSECURE_LOGIN: "false"
+      # The simulator never needs the key that .env holds for broker-svc.
+      DATA_ENCRYPTION_KEY: ""
+      STAG_DATA_ENCRYPTION_KEY: ""
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -18,6 +24,36 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Pauses the payout vault when an on-chain payout is in none of the ledgers or volume spikes.
+  vault-watchdog:
+    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:-latest}
+    container_name: zentrix-vault-watchdog
+    command: ["/app/vault-watchdog"]
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WATCHDOG_STATE_FILE: /app/data/.watchdog-state.json
+      DATA_ENCRYPTION_KEY: ""
+      STAG_DATA_ENCRYPTION_KEY: ""
+      # data-seed-prebsc refuses eth_getLogs; publicnode serves it.
+      WATCHDOG_RPC_URL: ${WATCHDOG_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
+      # Once payout-svc pays from this vault, add http://127.0.0.1:8000/api/v1/payouts/service/ledger here and its
+      # PAYOUT_LEDGER_TOKEN at the same position below, or its payouts pause the vault.
+      WATCHDOG_LEDGER_URLS: ${WATCHDOG_LEDGER_URLS:-http://127.0.0.1:9100/sim/payouts}
+      WATCHDOG_LEDGER_TOKENS: ${WATCHDOG_LEDGER_TOKENS:-}
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - broker-sim
     logging:
       driver: json-file
       options:
@@ -35,9 +71,14 @@ services:
       - path: .env
         required: false
     environment:
+      # Fixed here so a stray value in .env cannot relax the statement URL rules.
+      APP_ENV: production
       PORT: ${BROKER_SVC_PORT:-8084}
       DB_PORT: ${DB_PORT:-5433}
       DB_NAME: ${DB_NAME:-zentrix}
+      # Same value as auth-svc in production; without it brokers with secrets in the database stay disabled.
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
+      BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro
@@ -72,6 +113,9 @@ services:
       DB_USER: ${STAG_DB_USER:-admin}
       DB_PASSWORD: ${STAG_DB_PASSWORD:-}
       DB_SSLMODE: ${STAG_DB_SSLMODE:-disable}
+      # Same value as the staging auth-svc; never the production key.
+      DATA_ENCRYPTION_KEY: ${STAG_DATA_ENCRYPTION_KEY:-}
+      BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro

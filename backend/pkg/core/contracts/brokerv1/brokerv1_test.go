@@ -379,3 +379,42 @@ func TestStatementValidateHeader(t *testing.T) {
 		}
 	})
 }
+
+func TestParseStatementDateRange(t *testing.T) {
+	now := time.Date(2026, 10, 22, 23, 0, 0, 0, time.UTC)
+	for date, ok := range map[string]bool{
+		"2026-10-21": true, "2026-10-22": true, "2026-10-23": true, "2000-01-01": true,
+		"2026-10-24": false, "1999-12-31": false, "0000-01-01": false, "0001-01-01": false, "9999-12-31": false,
+		"2026-02-30": false, "": false, "22/10/2026": false,
+	} {
+		if _, err := parseStatementDate(date, now); (err == nil) != ok {
+			t.Errorf("%q: %v", date, err)
+		}
+	}
+	st := Statement{SchemaVersion: SchemaVersion, StatementDate: "0000-01-01"}
+	if st.ValidateHeader() == nil {
+		t.Error("the header must refuse an out-of-range date")
+	}
+}
+
+func TestLinesRefuseTextTheDatabaseCannotStore(t *testing.T) {
+	account := AccountUpsert{ClientID: "c", AccountNumber: "1", Platform: "MT5", AccountType: "STANDARD", Currency: "USD", Status: "ACTIVE"}
+	for name, bad := range map[string]string{"nul": "a\x00b", "invalid utf-8": "a\xff", "too long": strings.Repeat("x", 101)} {
+		a, n := account, account
+		a.ClientID, n.AccountNumber = bad, bad
+		for field, err := range map[string]error{
+			"client":        ClientUpsert{ClientID: bad}.Validate(),
+			"partner code":  ClientUpsert{ClientID: "c", PartnerCode: bad}.Validate(),
+			"account owner": a.Validate(),
+			"account":       n.Validate(),
+		} {
+			if err == nil {
+				t.Errorf("%s: %s accepted", field, name)
+			}
+		}
+	}
+	account.ClientID, account.AccountNumber = strings.Repeat("é", 100), strings.Repeat("é", 50)
+	if err := account.Validate(); err != nil {
+		t.Errorf("limits count characters, not bytes: %v", err)
+	}
+}

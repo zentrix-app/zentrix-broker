@@ -72,8 +72,9 @@ sequenceDiagram
 
 - **Backend (`backend/`)**:
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), partner listing (`GET /api/v1/brokers/:broker/partners`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
-  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` unauthenticated preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
-    - **Security note**: `/sim/*` has no built-in auth and `broker-sim` only binds to loopback; when proxied through `broker-origin.zentrix.cash` (`network_mode: host`), keep Cloudflare Access / Tunnel enabled to restrict access.
+  - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
+    - **Demo accounts**: `POST /sim/seed` creates four clients with `@example.com` emails. Set `SIM_SEED_EMAILS=sim-minh=<email>,sim-lan=<email>` to send their sign-in codes to real inboxes; seeding again only changes the emails listed there.
+    - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the web terminal asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
 - **Frontend (`frontend/`)**:
   - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
 
@@ -102,6 +103,55 @@ make run-server
 make docker-build
 ```
 
+### Broker connections (broker-svc)
+
+broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_STATEMENT_SOURCES`) plus those an admin adds in the UI, stored in the shared `broker_connections` table (monolith migration `000006`). Changes apply within `BROKER_CONNECTIONS_REFRESH`, without a restart.
+
+| Variable | Meaning |
+|---|---|
+| `DATA_ENCRYPTION_KEY` | Base64 32-byte key, **the same value as auth-svc**. Missing: brokers whose database row holds secrets are disabled, while tenant status and `enabled` still apply. Malformed: the service refuses to start |
+| `STAG_DATA_ENCRYPTION_KEY` | Staging value, mapped to `DATA_ENCRYPTION_KEY` for `broker-svc-staging` by `docker-compose.vps.yml` |
+| `BROKER_CONNECTIONS_REFRESH` | How often the table is re-read, `1s` to `10m` (default `30s`) |
+| `APP_ENV` | Only an explicit `local` or `development` lets statement URLs from the database use `http` and loopback. `docker-compose.vps.yml` pins `production` and `staging` |
+
+- **The whole database row wins over env** for the same tenant code or tenant id; missing fields are not filled from env. If an env broker gets a row without a webhook secret, its webhooks are refused until a secret is generated in the UI.
+- **Stopped brokers:** `enabled = false`, or a tenant that is not `ACTIVE`, refuses webhooks (`401`) and pulls (`409` for a manual pull) even when env lists the broker. Admin statement and CSV uploads still work. This works without `DATA_ENCRYPTION_KEY`.
+- **Bad rows:** a secret or token that cannot be decrypted stops that broker only, with an error log. It never falls back to the env secret.
+- **Secret rotation** is an immediate switch with no overlap: once an instance refreshes, requests signed with the old secret get `401`. A request already being verified finishes with the secret it started with. The broker must resend refused events; trades are also recovered by the daily statement.
+- **Database outage:** the last good settings stay in use. If the table cannot be read at startup for any reason other than not existing yet, the service does not start.
+- **Statement URLs from the database** must be `https` and reach public addresses only, checked on every connection and redirect, without a proxy, within 2 minutes and 64 MB. URLs from env may reach any address (`http` only for localhost).
+- **All statement URLs** need an ASCII host (write international domains in punycode, `xn--...`) and no credentials or fragment; otherwise pulls of that broker are off and an error is logged. A redirect to another scheme, host or port is refused, so the token never leaves the configured origin.
+- **Scheduled pulls** follow the `statement_auto_pull` flag (global off wins, then the tenant override). Manual pulls ignore it.
+- **Admin endpoints** read the admin's live status, revoked sessions and tenant scope on every request (`403` outside the scope). Uploads (statement, CSV) and pulls write an `admin_audit_logs` row, including every account they bound to a client.
+- **Who may do what** (role and scope come from the database, not the token; TENANT is the broker's own account):
+
+  | Route | SUPER_ADMIN | OPERATOR with access to the tenant | TENANT, own tenants |
+  |---|---|---|---|
+  | `POST /brokers/reports/csv` | yes | no (`403`) | no (`403`) |
+  | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) | no (`403`) |
+  | `POST /brokers/:broker/statements/pull` | yes | yes | no (`403`) |
+  | `GET /brokers/:broker/partners` | yes | yes | no (`403`) |
+  | `POST /brokers/ingest-failures/:id/retry` | yes | yes | no (`403`) |
+  | `POST`, `GET /brokers/:broker/submissions` | yes | yes | yes |
+  | `POST /brokers/submissions/:id/approve`, `/reject` | yes | no (`403`) | no (`403`) |
+
+  Uploaded content credits member balances, so only a super admin may supply it. A pull accepts only a broker code and a date; its content comes from the source set in env or, by a super admin, in the broker connection.
+- **Submissions:** a statement handed in through `/submissions` only waits. Approval processes it as an upload, once; rejection lets the broker submit that date again. A date has at most one pending submission, a tenant at most 10, and the date may be at most 90 days old.
+- **Refused lines are kept** in `ingest_failures` with their full content, for statements and webhooks (CSV uploads only report them in the response). Sending the same line again closes the row once it is accepted; an admin can also retry it as stored. A row an admin ignored stays closed while the broker resends identical data.
+- **A `PARTIAL` day is pulled again** once per UTC day while it is within the last 7 days; a `PROCESSED` day never is.
+- **`broker_statements.error`** holds validation messages or a fixed text; database and network causes are only logged, without the statement URL.
+- **Statements and CSV files are all or nothing:** clients, accounts, events, the statement record and the audit row commit in one transaction. If it fails, only a `FAILED` statement row is kept. `statement_date` must be between 2000-01-01 and tomorrow (UTC).
+- **Lock order** for anything that writes several rows: `broker_clients` by `client_id`, then `trading_accounts` by `account_number`, then `broker_statement_lines`, then the tenant's `ingest_failures` lock.
+
+**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied. Without `000029`, data keeps flowing but refused lines and statement lines are not stored, and retry and submissions answer `503`.
+
+Integration tests need databases migrated by the monolith's `cmd/migrate`:
+
+```bash
+BROKER_PG_TEST_DSN=postgres://... BROKER_PG_OLD_TEST_DSN=postgres://... \
+  go test -tags pgintegration -race ./...
+```
+
 ### Rebate Payout on BSC Testnet (Local & Staging Testnet Only)
 
 The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
@@ -110,9 +160,45 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 |---|---|
 | `SIM_PAYOUT_RPC_URL` | Testnet RPC, e.g. `https://data-seed-prebsc-1-s1.binance.org:8545` (BSC mainnet is refused) |
 | `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
-| `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with `RELAYER_ROLE` on that vault and some tBNB for gas |
+| `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with **only** `RELAYER_ROLE` on that vault and some tBNB for gas; never the admin/deployer key |
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
+| `RESEND_API_KEY` | Resend key that emails the 6-digit sign-in code; without it nobody can sign in |
+| `RESEND_FROM` | Sender, e.g. `Zentrix <no-reply@zentrix.cash>`. The domain must be verified at Resend; the default `onboarding@resend.dev` only reaches the Resend account owner |
+| `EMAIL_ADMIN_URL` | Backend address on the same VPS, `http://127.0.0.1:8000`. The public address answers `404` on this API. Sign-in emails then use the text and sender set on the admin Email page and appear in its history. Empty, or backend down: built-in text |
+| `EMAIL_SERVICE_TOKEN` | Same value as on the backend, at least 32 characters. Set it together with `EMAIL_ADMIN_URL` or leave both empty |
+| `SIM_ADMIN_TOKEN` | Opens `/sim/*` and the web terminal, at least 32 characters. vault-watchdog uses it too, to read the payout ledger. The VPS deploy stops without it |
+| `SIM_INSECURE_LOGIN` | `true` brings back the client picker and `login_hint` (used by `broker-sim login`) without a code. Local machine only |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
+
+### Vault watchdog
+
+`cmd/vault-watchdog` (container `zentrix-vault-watchdog`) reads every vault event and pauses the vault with a `PAUSER_ROLE`-only key when:
+
+- a `PaidOut` has a payout id, recipient or amount that is not in any ledger (`WATCHDOG_LEDGER_URLS`, default broker-sim `GET /sim/payouts`), or
+- payouts in the last hour exceed `WATCHDOG_HOURLY_LIMIT` USD (default 300).
+
+While any ledger is unreachable, payouts are not matched and wait for it to return; the hourly limit still pauses the vault.
+
+Role grants, limit changes, admin transfers and treasury withdrawals only alert. Alerts go to the log and, when set, to Telegram.
+
+| Variable | Meaning |
+|---|---|
+| `WATCHDOG_PAUSER_PRIVATE_KEY` | Key with only `PAUSER_ROLE` and some tBNB; without it the watchdog only alerts |
+| `WATCHDOG_RPC_URL` | RPC that serves `eth_getLogs` (default `https://bsc-testnet-rpc.publicnode.com`); `SIM_PAYOUT_RPC_URL` is the fallback |
+| `WATCHDOG_VAULT` | Default `SIM_PAYOUT_VAULT` |
+| `WATCHDOG_LEDGER_URLS` | Comma-separated URLs returning `{"payouts":[{"payout_id","wallet","gross"}]}`. It **must** include payout-svc once that service pays from this vault: a payout in no ledger pauses the vault |
+| `WATCHDOG_LEDGER_TOKENS` | Comma-separated bearer tokens, one per URL in the same order. An empty entry sends no token, except to broker-sim on this machine (`/sim/payouts`), which gets `SIM_ADMIN_TOKEN`; that token is never sent anywhere else. A different number of entries than URLs stops the watchdog at startup. Unset: every entry is empty |
+| `WATCHDOG_HOURLY_LIMIT` | Rolling one-hour payout cap in USD |
+| `WATCHDOG_TELEGRAM_BOT_TOKEN`, `WATCHDOG_TELEGRAM_CHAT_ID`, `WATCHDOG_TELEGRAM_THREAD_ID` | Optional Telegram alerts |
+
+With payout-svc, set both in the VPS `.env` (CI does not manage them). The token is the backend's `PAYOUT_LEDGER_TOKEN`. The public address answers `404` on this route, so use the local one (staging: port `8001`):
+
+```bash
+WATCHDOG_LEDGER_URLS=http://127.0.0.1:9100/sim/payouts,http://127.0.0.1:8000/api/v1/payouts/service/ledger
+WATCHDOG_LEDGER_TOKENS=,<PAYOUT_LEDGER_TOKEN>
+```
+
+Only the vault admin can `unpause()`.
 
 ### Frontend
 

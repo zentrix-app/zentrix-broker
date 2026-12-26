@@ -149,15 +149,28 @@ definitions:
       schema_version:
         type: string
     type: object
+  response.FieldError:
+    properties:
+      field:
+        type: string
+      message:
+        type: string
+    type: object
   response.ResponseModel:
     properties:
       data: {}
       error:
         type: string
+      errors:
+        items:
+          $ref: '#/definitions/response.FieldError'
+        type: array
       message:
         type: string
       status_code:
         type: integer
+      success:
+        type: boolean
     type: object
   service.LineResult:
     properties:
@@ -212,8 +225,16 @@ paths:
                     $ref: '#/definitions/entity.PartnerView'
                   type: array
               type: object
+        "403":
+          description: Tenant outside the admin's scope
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
         "404":
           description: Unknown broker
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
+        "503":
+          description: Database unavailable or not migrated, retry
           schema:
             $ref: '#/definitions/response.ResponseModel'
       security:
@@ -225,8 +246,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Admin uploads a broker's daily statement. Lines are idempotent,
-        so re-uploading a day is safe. Totals must match the lines or nothing is applied.
+      description: 'SUPER_ADMIN only: the content credits member balances. Uploads
+        a broker''s daily statement. Lines are idempotent, so re-uploading a day is
+        safe. Totals must match the lines or nothing is applied.'
       parameters:
       - default: exness
         description: Broker Identifier
@@ -256,8 +278,16 @@ paths:
           description: Invalid statement or totals mismatch
           schema:
             $ref: '#/definitions/response.ResponseModel'
+        "403":
+          description: Not a SUPER_ADMIN
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
         "404":
           description: Unknown broker
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
+        "503":
+          description: Database unavailable or not migrated, retry
           schema:
             $ref: '#/definitions/response.ResponseModel'
       security:
@@ -267,8 +297,9 @@ paths:
       - Brokers
   /brokers/{broker}/statements/pull:
     post:
-      description: Admin triggers a pull of one day's statement from the broker's
-        statement endpoint (normally done daily by the scheduler).
+      description: SUPER_ADMIN, or an OPERATOR with access to the tenant, triggers
+        a pull of one day's statement from the broker's statement endpoint (normally
+        done daily by the scheduler).
       parameters:
       - default: exness
         description: Broker Identifier
@@ -297,12 +328,20 @@ paths:
           description: Invalid date or statement
           schema:
             $ref: '#/definitions/response.ResponseModel'
+        "403":
+          description: Tenant outside the admin's scope
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
         "404":
           description: No statement source for this broker
           schema:
             $ref: '#/definitions/response.ResponseModel'
+        "409":
+          description: Broker connection is disabled
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
         "503":
-          description: Broker endpoint, database or Kafka unavailable
+          description: Broker endpoint, database or event bus unavailable
           schema:
             $ref: '#/definitions/response.ResponseModel'
       security:
@@ -314,8 +353,9 @@ paths:
     post:
       consumes:
       - multipart/form-data
-      description: 'Admin upload of a trade report. Required columns: account, ticket,
-        symbol, lots, close_time (UTC), rebate; optional currency (default USD).'
+      description: 'SUPER_ADMIN only: the file credits member balances. Upload of
+        a trade report. Required columns: account, ticket, symbol, lots, close_time
+        (UTC), rebate; optional currency (default USD).'
       parameters:
       - default: 00000000-0000-0000-0000-000000000001
         description: Tenant UUID
@@ -348,8 +388,12 @@ paths:
           description: Admin token required
           schema:
             $ref: '#/definitions/response.ResponseModel'
+        "403":
+          description: Not a SUPER_ADMIN
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
         "503":
-          description: Database or Kafka unavailable, retry
+          description: Database or event bus unavailable, retry
           schema:
             $ref: '#/definitions/response.ResponseModel'
       security:
@@ -408,7 +452,7 @@ paths:
           schema:
             $ref: '#/definitions/response.ResponseModel'
         "503":
-          description: Database or Kafka unavailable, retry
+          description: Database or event bus unavailable, retry
           schema:
             $ref: '#/definitions/response.ResponseModel'
       summary: Broker Webhook (push)

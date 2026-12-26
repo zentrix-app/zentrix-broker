@@ -16,6 +16,8 @@ const (
 	CodeDeadlockDetected     = "40P01"
 	CodeSerializationFailure = "40001"
 	CodeConnectionFailure    = "08006"
+	CodeUndefinedTable       = "42P01"
+	CodeUndefinedColumn      = "42703"
 )
 
 // IsNotFound reports whether err represents a row not found error.
@@ -45,6 +47,12 @@ func IsNotNullViolation(err error) bool {
 func IsCheckViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == CodeCheckViolation
+}
+
+// IsUndefinedSchema reports whether err means a table or column has not been migrated yet.
+func IsUndefinedSchema(err error) bool {
+	code := PgErrorCode(err)
+	return code == CodeUndefinedTable || code == CodeUndefinedColumn
 }
 
 // IsDeadlock reports whether err is a PostgreSQL deadlock detected error (code 40P01).

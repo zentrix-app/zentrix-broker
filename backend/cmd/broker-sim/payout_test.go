@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -102,4 +103,31 @@ func TestPayoutRoutesWithoutVault(t *testing.T) {
 		t.Fatalf("unknown client must be 404, got %v", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestListPayoutsServesEveryPayout(t *testing.T) {
+	h := newHarness(t)
+	h.post(t, "/sim/seed", nil)
+	if err := h.state.SetWallet("sim-hung", "0x3996d1e25b279a7e48e2fa831813a61866c66eb7"); err != nil {
+		t.Fatal(err)
+	}
+	h.post(t, "/sim/trades", map[string]any{"account_number": accountOf(t, h, "sim-hung"), "lots": "1", "close_time": "2026-10-22T09:00:00Z"})
+	p, err := h.state.ReservePayout("sim-hung", decimal.NewFromInt(4), decimal.RequireFromString("0.2"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(h.sim.URL + "/sim/payouts")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("list payouts: %v %v", err, resp)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Payouts []Payout `json:"payouts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Payouts) != 1 || body.Payouts[0].PayoutID != p.PayoutID || body.Payouts[0].Wallet != p.Wallet || !body.Payouts[0].Gross.Equal(p.Gross) {
+		t.Fatalf("payouts = %+v, want the reserved %s", body.Payouts, p.PayoutID)
+	}
 }

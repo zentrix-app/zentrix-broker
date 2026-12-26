@@ -28,14 +28,19 @@ const (
 // SignWebhook computes the signature header value (used by tests).
 var SignWebhook = brokerv1.Sign
 
+// WebhookSources returns a broker's live tenant and secret; false when webhooks must be refused.
+type WebhookSources interface {
+	Webhook(code string) (config.WebhookSource, bool)
+}
+
 // VerifyWebhookSignature authenticates /webhooks/:broker. A broker without a
 // configured secret is rejected, so an unconfigured broker fails closed. On
 // success the broker's tenant is stored for the handler.
-func VerifyWebhookSignature(sources map[string]config.WebhookSource, now func() time.Time) echo.MiddlewareFunc {
+func VerifyWebhookSignature(sources WebhookSources, now func() time.Time) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			src, ok := sources[strings.ToLower(c.Param("broker"))]
-			if !ok {
+			src, ok := sources.Webhook(strings.ToLower(c.Param("broker")))
+			if !ok || len(src.Secret) == 0 {
 				return response.Unauthorized(c, "unknown broker")
 			}
 

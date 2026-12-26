@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
@@ -29,6 +30,12 @@ type Config struct {
 	StatementPullHourUTC int `yaml:"statementPullHourUTC"`
 	// Tenants maps every configured broker code to its tenant.
 	Tenants map[string]uuid.UUID `yaml:"-"`
+	// DataEncryptionKey opens the secrets in broker_connections. Only from env DATA_ENCRYPTION_KEY.
+	DataEncryptionKey string `yaml:"-"`
+	// ConnectionRefresh is how often broker_connections is re-read.
+	ConnectionRefresh time.Duration `yaml:"-"`
+	// Local relaxes the statement URL rules; it needs an explicit APP_ENV because the shipped YAML says development.
+	Local bool `yaml:"-"`
 }
 
 type ServerConfig struct {
@@ -172,7 +179,37 @@ func LoadConfig() *Config {
 	}
 	config.Tenants = tenants
 
+	config.DataEncryptionKey = strings.TrimSpace(os.Getenv("DATA_ENCRYPTION_KEY"))
+	config.ConnectionRefresh, err = ParseRefreshInterval(os.Getenv("BROKER_CONNECTIONS_REFRESH"))
+	if err != nil {
+		log.Fatalf("BROKER_CONNECTIONS_REFRESH: %v", err)
+	}
+	config.Local = IsLocalEnv(os.Getenv("APP_ENV"))
+
 	return &config
+}
+
+const (
+	defaultConnectionRefresh = 30 * time.Second
+	minConnectionRefresh     = time.Second
+	maxConnectionRefresh     = 10 * time.Minute
+)
+
+// ParseRefreshInterval parses a Go duration; empty means the default.
+func ParseRefreshInterval(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultConnectionRefresh, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d < minConnectionRefresh || d > maxConnectionRefresh {
+		return 0, fmt.Errorf("must be a duration from %s to %s", minConnectionRefresh, maxConnectionRefresh)
+	}
+	return d, nil
+}
+
+// IsLocalEnv reports whether env names a developer machine; an empty value does not.
+func IsLocalEnv(env string) bool {
+	return strings.EqualFold(env, "local") || strings.EqualFold(env, "development")
 }
 
 // WebhookSource is the tenant a broker's webhook is bound to and the shared
@@ -182,8 +219,8 @@ type WebhookSource struct {
 	Secret   []byte
 }
 
-// minWebhookSecretLen keeps secrets out of brute-force range.
-const minWebhookSecretLen = 32
+// MinWebhookSecretLen keeps secrets out of brute-force range.
+const MinWebhookSecretLen = 32
 
 // ParseWebhookSources parses "code:tenant-uuid:secret" entries separated by
 // commas, e.g. "exness:9b1d...:<secret>,xm:7c2e...:<secret>". Secrets must not
@@ -201,8 +238,8 @@ func ParseWebhookSources(value string) (map[string]WebhookSource, error) {
 			return nil, fmt.Errorf("entry for %q has an invalid code or tenant uuid", code)
 		}
 		secret := strings.TrimSpace(parts[2])
-		if len(secret) < minWebhookSecretLen {
-			return nil, fmt.Errorf("secret for %q must be at least %d characters", code, minWebhookSecretLen)
+		if len(secret) < MinWebhookSecretLen {
+			return nil, fmt.Errorf("secret for %q must be at least %d characters", code, MinWebhookSecretLen)
 		}
 		if _, dup := sources[code]; dup {
 			return nil, fmt.Errorf("duplicate entry for %q", code)

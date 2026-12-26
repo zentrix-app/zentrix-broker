@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -165,6 +166,16 @@ func (s *State) Client(id string) (*Client, bool) {
 	return &cp, true
 }
 
+// ClientByEmail finds the client that signs in with email (lower case).
+func (s *State) ClientByEmail(email string) (Client, bool) {
+	for _, c := range s.ClientList() {
+		if strings.EqualFold(c.Email, email) {
+			return c, true
+		}
+	}
+	return Client{}, false
+}
+
 func (s *State) ClientList() []Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,9 +254,33 @@ func (s *State) SetWebhookStatus(ticket, status, errMsg string) error {
 	return s.save()
 }
 
-// initialBalance is the demo deposit of a new account: 10,000 USD either way.
+// initialBalanceUSD is the demo deposit of a new account, in USD.
+var initialBalanceUSD = decimal.NewFromInt(10_000_000)
+
+// initialBalance is the demo deposit of a new account in its own currency.
 func initialBalance(currency string) decimal.Decimal {
-	return usdToAccount(decimal.NewFromInt(10000), currency)
+	return usdToAccount(initialBalanceUSD, currency)
+}
+
+// SetBalances sets the balance (given in USD) of one account, or of every account when number is empty.
+func (s *State) SetBalances(number string, usd decimal.Decimal) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if number != "" {
+		if _, ok := s.Accounts[number]; !ok {
+			return nil, tradingErr("UNKNOWN_ACCOUNT", "account %s not found", number)
+		}
+	}
+	var done []string
+	for n, acc := range s.Accounts {
+		if number != "" && n != number {
+			continue
+		}
+		s.Balances[n] = usdToAccount(usd, acc.Currency)
+		done = append(done, n)
+	}
+	sort.Strings(done)
+	return done, s.save()
 }
 
 // balance must be called with mu held; accounts saved before balances existed get the deposit.

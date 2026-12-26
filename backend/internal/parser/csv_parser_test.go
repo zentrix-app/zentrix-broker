@@ -1,6 +1,7 @@
 package parser_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,6 +69,16 @@ func TestParseBrokerCSV_NeverInventsValues(t *testing.T) {
 	for name, data := range cases {
 		if _, err := parser.ParseBrokerCSV(strings.NewReader(data)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Formatting 1e999999999 would exhaust memory, so it must never leave the parser.
+func TestParseBrokerCSV_RefusesAbsurdExponents(t *testing.T) {
+	const row = "account_number,ticket,symbol,lots,close_time,rebate\n51234567,tx-1,XAUUSD,%s,2026-10-10 14:30:00,%s\n"
+	for _, v := range [][2]string{{"1e999999999", "10"}, {"1e-999999999", "10"}, {"1", "1e999999999"}, {"1", "-1e-999999999"}} {
+		if _, err := parser.ParseBrokerCSV(strings.NewReader(fmt.Sprintf(row, v[0], v[1]))); err == nil {
+			t.Errorf("lots %s, rebate %s: accepted", v[0], v[1])
 		}
 	}
 }
