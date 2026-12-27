@@ -254,7 +254,7 @@ func renderEmailPage(w http.ResponseWriter, status int, page emailPage) {
 }
 
 var emailLoginPage = template.Must(template.New("email-login").Parse(`<!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Đăng nhập</title>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Đăng nhập</title>
 <style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:#0a1117;color:#eef5f8}
 main{width:100%;max-width:400px}h1{font-size:24px;margin:0 0 8px}p{color:#c3d1da;line-height:1.5;margin:0 0 20px;overflow-wrap:anywhere}
 label{display:block;font-size:14px;margin-bottom:6px}input{width:100%;height:48px;padding:0 14px;font-size:16px;border-radius:12px;border:1px solid #2a3e4b;background:#101a22;color:inherit}
