@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Client, Account, WebhookLogItem } from '../../types';
+import { Place, TierFields } from '../users/TierFields';
 import { api } from '../../lib/api';
 import { Wallet, Plus, ShieldCheck } from 'lucide-react';
 
 interface PersonalAreaProps {
   currentClient: Client | null;
+  clients: Client[];
   accounts: Account[];
   balances: Record<string, string>;
   onAccountCreated: () => void;
@@ -14,6 +16,7 @@ interface PersonalAreaProps {
 
 export const PersonalArea: React.FC<PersonalAreaProps> = ({
   currentClient,
+  clients,
   accounts,
   balances,
   onAccountCreated,
@@ -25,6 +28,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
   const [currency, setCurrency] = useState<'USD' | 'USC'>('USD');
   const [isPartner, setIsPartner] = useState(currentClient?.is_partner ?? false);
   const [partnerCode, setPartnerCode] = useState(currentClient?.partner_code ?? '');
+  const [place, setPlace] = useState<Place>({ tier: currentClient?.tier ?? '', parent: currentClient?.parent_client_id ?? '' });
   const [loading, setLoading] = useState(false);
 
   const handleOpenAccount = async (e: React.FormEvent) => {
@@ -59,7 +63,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
     }
   };
 
-  const handleUpdatePartner = async () => {
+  const handleUpdateClient = async () => {
     if (!currentClient) return;
     setLoading(true);
     try {
@@ -69,6 +73,8 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
         name: currentClient.name,
         is_partner: isPartner,
         partner_code: partnerCode,
+        tier: place.tier,
+        parent_client_id: place.parent,
         push: true,
       });
       onClientUpdated();
@@ -84,7 +90,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
           error: res.webhook.error,
         });
       }
-      alert('Đã cập nhật thông tin Partner & bắn Webhook thành công!');
+      alert('Đã cập nhật khách hàng & bắn Webhook thành công!');
     } catch (err: any) {
       alert('Lỗi cập nhật: ' + err.message);
     } finally {
@@ -187,11 +193,11 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
           </div>
         </div>
 
-        {/* Right Col: Partner (IB) & SSO Settings */}
+        {/* Right Col: partner, tree place & SSO */}
         <div className="space-y-4">
           <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] space-y-4">
             <h3 className="font-bold text-sm text-white flex items-center gap-2 border-b border-[#282F3D] pb-3">
-              <ShieldCheck className="w-4 h-4 text-amber-400" /> Cấu Hình Đối Tác (Partner / IB)
+              <ShieldCheck className="w-4 h-4 text-amber-400" /> Đối Tác & Tuyến Đại Lý
             </h3>
 
             <div className="space-y-3">
@@ -207,7 +213,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
 
               {isPartner && (
                 <div>
-                  <label className="text-xs text-[#848E9C] block mb-1">Mã Giới Thiệu (Partner Code):</label>
+                  <label className="text-xs text-[#848E9C] block mb-1">Mã partner:</label>
                   <input
                     type="text"
                     value={partnerCode}
@@ -215,14 +221,20 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
                     placeholder="VD: P-EXNESS-99"
                     className="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-exness-yellow"
                   />
-                  <p className="text-[11px] text-[#848E9C] mt-1">
-                    Gợi ý cho Zentrix Admin để thiết lập tài khoản F0 hoặc phân nhánh.
-                  </p>
                 </div>
               )}
 
+              <TierFields
+                clients={clients}
+                clientId={currentClient.client_id}
+                value={place}
+                onChange={setPlace}
+                labelClassName="text-xs text-[#848E9C] block mb-1"
+                selectClassName="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-exness-yellow"
+              />
+
               <button
-                onClick={handleUpdatePartner}
+                onClick={handleUpdateClient}
                 disabled={loading}
                 className="w-full bg-[#2A3140] hover:bg-[#343D4F] text-white font-medium py-2 rounded text-xs transition"
               >

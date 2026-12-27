@@ -24,19 +24,3 @@ func scanTradingAccount(s rowScanner) (*entity.TradingAccount, error) {
 	}
 	return &acc, nil
 }
-
-func scanPartnerView(s rowScanner) (*entity.PartnerView, error) {
-	var p entity.PartnerView
-	if err := s.Scan(
-		&p.ClientID,
-		&p.PartnerCode,
-		&p.ReportedAt,
-		&p.TenantUserID,
-		&p.UserID,
-		&p.Role,
-		&p.Linked,
-	); err != nil {
-		return nil, err
-	}
-	return &p, nil
-}

@@ -40,7 +40,7 @@ func (s *Store) WithinTransaction(ctx context.Context, fn func(context.Context) 
 	return database.WithinTransaction(ctx, s.tx, fn)
 }
 
-func (s *Store) UpsertClient(ctx context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) error {
+func (s *Store) UpsertClient(ctx context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) (treeChanged bool, err error) {
 	return s.BrokerClients.UpsertClient(ctx, tenantID, c, reportedAt)
 }
 
@@ -70,8 +70,4 @@ func (s *Store) RecordStatement(ctx context.Context, rec *entity.StatementRecord
 
 func (s *Store) StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error) {
 	return s.BrokerStatements.StatementHistory(ctx, tenantID, from, today)
-}
-
-func (s *Store) ListPartners(ctx context.Context, tenantID uuid.UUID) ([]entity.PartnerView, error) {
-	return s.BrokerClients.ListPartners(ctx, tenantID)
 }

@@ -60,6 +60,39 @@ func TestClientUpsertValidate(t *testing.T) {
 	}
 }
 
+func TestClientUpsertTier(t *testing.T) {
+	now := time.Now()
+	past, soon, later := now.Add(-time.Hour), now.Add(4*time.Minute), now.Add(6*time.Minute)
+	for name, tc := range map[string]struct {
+		line ClientUpsert
+		want string // empty: accepted
+	}{
+		"F0":                      {ClientUpsert{Tier: TierF0, TierSince: &past}, ""},
+		"F1":                      {ClientUpsert{Tier: TierF1, ParentClientID: "minh"}, ""},
+		"F2":                      {ClientUpsert{Tier: TierF2, ParentClientID: "lan", TierSince: &soon}, ""},
+		"F2 without agent":        {ClientUpsert{Tier: TierF2}, ""},
+		"name only":               {ClientUpsert{Name: strings.Repeat("ộ", 200)}, ""},
+		"long name":               {ClientUpsert{Name: strings.Repeat("n", 201)}, "name is longer"},
+		"unknown tier":            {ClientUpsert{Tier: "f1", ParentClientID: "minh"}, "tier must be"},
+		"F0 with parent":          {ClientUpsert{Tier: TierF0, ParentClientID: "minh"}, "F0 has no parent"},
+		"F1 without parent":       {ClientUpsert{Tier: TierF1}, "required for an F1"},
+		"F1 with blank parent":    {ClientUpsert{Tier: TierF1, ParentClientID: " "}, "required for an F1"},
+		"F2 with blank parent":    {ClientUpsert{Tier: TierF2, ParentClientID: " "}, "blank"},
+		"own parent":              {ClientUpsert{Tier: TierF2, ParentClientID: "c"}, "his own parent"},
+		"long parent":             {ClientUpsert{Tier: TierF2, ParentClientID: strings.Repeat("p", 101)}, "parent_client_id is longer"},
+		"parent without tier":     {ClientUpsert{ParentClientID: "minh"}, "need a tier"},
+		"tier_since without tier": {ClientUpsert{TierSince: &past}, "need a tier"},
+		"future tier_since":       {ClientUpsert{Tier: TierF0, TierSince: &later}, "out of range"},
+		"zero tier_since":         {ClientUpsert{Tier: TierF0, TierSince: &time.Time{}}, "out of range"},
+	} {
+		tc.line.ClientID = "c"
+		err := tc.line.Validate()
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
 func TestAccountUpsertValidate(t *testing.T) {
 	now := time.Now().UTC()
 	tests := []struct {

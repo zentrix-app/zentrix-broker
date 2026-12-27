@@ -96,7 +96,7 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
               <Zap className="w-4 h-4" /> Khởi Tạo Dữ Liệu Demo (Seed)
             </div>
             <p className="text-xs text-[#848E9C]">
-              Tạo nhanh bộ tài khoản: Khách A (Partner), Khách B (Standard), Khách C (Cent) và các lệnh mẫu.
+              Tạo nhanh 4 khách, mỗi người một tài khoản USD: sim-minh (F0), sim-lan (F1), sim-hung và sim-mai (F2 của Lan).
             </p>
           </div>
           <button
