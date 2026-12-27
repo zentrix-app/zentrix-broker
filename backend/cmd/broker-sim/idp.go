@@ -173,7 +173,7 @@ func (p *IdP) jwks(w http.ResponseWriter, _ *http.Request) {
 }
 
 var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><title>Broker Simulator – Sign in</title>
+<html><head><meta charset="utf-8"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Broker Simulator – Sign in</title>
 <style>body{font-family:system-ui;max-width:560px;margin:40px auto;padding:0 16px}
 button{padding:8px 14px;margin:4px 0;cursor:pointer}li{margin:6px 0}small{color:#666}</style></head>
 <body><h2>Broker Simulator SSO</h2>
