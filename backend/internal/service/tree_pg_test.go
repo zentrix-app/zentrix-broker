@@ -164,6 +164,30 @@ func TestPG_TreeF0NamedAgainIsAChange(t *testing.T) {
 	require.Equal(t, 3, h.events())
 }
 
+func TestPG_TreeLaterNameIsSentOn(t *testing.T) {
+	h := newTreeHarness(t)
+	line := func(tier, name string) entity.ClientUpsert {
+		return entity.ClientUpsert{ClientID: "hung", Tier: tier, Name: name}
+	}
+	h.webhook(clientEvent(t, at(9), line("F2", "")))
+	h.applied()
+	h.webhook(clientEvent(t, at(10), line("F2", "Hung")))
+	require.Equal(t, "F2 - 10-20T09:00 t -", h.place("hung"), "same position, to be read again")
+	require.Equal(t, 2, h.events())
+	h.applied()
+	h.webhook(clientEvent(t, at(11), line("", "Hung Nguyen")))
+	require.Equal(t, 3, h.events())
+	h.applied()
+	h.webhook(clientEvent(t, at(12), line("F2", "Hung Nguyen")), clientEvent(t, at(8), line("F2", "Old")))
+	require.Equal(t, "F2 - 10-20T09:00 f -", h.place("hung"))
+	require.Equal(t, 3, h.events(), "nothing new")
+
+	h.webhook(clientEvent(t, at(9), entity.ClientUpsert{ClientID: "minh", Tier: "F0"}))
+	h.applied()
+	h.webhook(clientEvent(t, at(10), entity.ClientUpsert{ClientID: "minh", Name: "Minh"}))
+	require.Equal(t, "F0 - 10-20T09:00 f -", h.place("minh"), "a name does not claim the place again")
+}
+
 func TestPG_TreeRetriedLineSendsItsEvent(t *testing.T) {
 	h := newTreeHarness(t)
 	ctx := context.Background()

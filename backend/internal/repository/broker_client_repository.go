@@ -24,15 +24,16 @@ const (
 
 	// Runs after the upsert, which locked the row: reported_at = $3 means this line is the newest report.
 	// $8 is the rank of the tree report. A repeated position without its own tier_since ($7) keeps the stored one. An F0
-	// named again after another client took the place is a change, although his own row reads the same.
+	// named again after another client took the place is a change, although his own row reads the same. A new name of a placed
+	// client is sent on too; an F0 claim is not made again by a line that has no tier.
 	queryBrokerClientPlace = `
 		UPDATE broker_clients c SET
-			display_name     = CASE WHEN c.reported_at = $3 THEN COALESCE($4, c.display_name) ELSE c.display_name END,
+			display_name     = CASE WHEN c.reported_at = $3 THEN COALESCE($4::varchar, c.display_name) ELSE c.display_name END,
 			tier             = CASE WHEN n.changed THEN $5 ELSE c.tier END,
 			parent_client_id = CASE WHEN n.changed THEN $6 ELSE c.parent_client_id END,
 			tier_since       = CASE WHEN n.changed THEN COALESCE($7, LEAST($3, NOW())) ELSE c.tier_since END,
 			tier_reported_at = CASE WHEN n.newest THEN $8 ELSE c.tier_reported_at END,
-			tier_pending     = c.tier_pending OR n.changed,
+			tier_pending     = c.tier_pending OR n.changed OR n.renamed,
 			tier_problem     = CASE WHEN n.changed THEN NULL ELSE c.tier_problem END
 		FROM (
 			SELECT newest, newest AND (
@@ -43,15 +44,16 @@ const (
 					WHERE o.tenant_id = $1 AND o.tier = 'F0' AND o.external_client_id <> $2
 					  AND o.tier_reported_at >= stored.tier_reported_at AND o.tier_reported_at < $8
 				))
-			) AS changed
+			) AS changed,
+			$4::varchar IS NOT NULL AND reported_at = $3 AND display_name IS DISTINCT FROM $4 AND tier IS NOT NULL AND (newest OR tier <> 'F0') AS renamed
 			FROM (
-				SELECT tier, parent_client_id, tier_since, tier_reported_at,
+				SELECT tier, parent_client_id, tier_since, tier_reported_at, reported_at, display_name,
 				       $5::varchar IS NOT NULL AND COALESCE(tier_reported_at <= $8, TRUE) AS newest
 				FROM broker_clients WHERE tenant_id = $1 AND external_client_id = $2
 			) stored
 		) n
 		WHERE c.tenant_id = $1 AND c.external_client_id = $2
-		RETURNING n.changed
+		RETURNING n.changed OR n.renamed
 	`
 )
 
