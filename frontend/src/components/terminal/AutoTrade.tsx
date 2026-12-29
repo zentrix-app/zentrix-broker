@@ -3,6 +3,7 @@ import { Account, BotConfig, BotSettings } from '../../types';
 import { api } from '../../lib/api';
 import { fmt } from '../../lib/format';
 import { INSTRUMENTS } from '../../lib/instruments';
+import { IS_OPERATOR } from '../../lib/mode';
 import { Switch, cn } from '../ui';
 
 interface Draft {
@@ -30,6 +31,9 @@ const BOT_ERRORS: Record<string, string> = {
   ACCOUNT_ARCHIVED: 'Tài khoản đã lưu trữ, bot không mở lệnh được.',
 };
 
+// The server refuses a customer's bot that trades more often.
+const MIN_INTERVAL = IS_OPERATOR ? 2 : 10;
+
 /** Checks the draft; returns settings or a Vietnamese error. */
 function parse(d: Draft, enabled: boolean): BotSettings | string {
   const int = (v: string) => (/^\d+$/.test(v.trim()) ? Number(v) : NaN);
@@ -39,7 +43,7 @@ function parse(d: Draft, enabled: boolean): BotSettings | string {
   const drop = int(d.drop_rate);
   const minL = Number(d.min_lots);
   const maxL = Number(d.max_lots);
-  if (!(interval >= 2 && interval <= 3600)) return 'Mở lệnh mỗi: từ 2 đến 3600 giây.';
+  if (!(interval >= MIN_INTERVAL && interval <= 3600)) return `Mở lệnh mỗi: từ ${MIN_INTERVAL} đến 3600 giây.`;
   if (!(hold >= 5 && hold <= 86400)) return 'Giữ lệnh: từ 5 đến 86400 giây.';
   if (!(minL >= 0.01 && maxL <= 100 && minL <= maxL)) return 'Lot từ 0.01 đến 100, số đầu không lớn hơn số sau.';
   if (!(maxOpen >= 1 && maxOpen <= 20)) return 'Tối đa lệnh mở: từ 1 đến 20.';
@@ -151,7 +155,7 @@ export const AutoTrade: React.FC<Props> = ({ account, bot, disabled, onSaved }) 
             <Field label="Lot từ" value={draft.min_lots} disabled={locked} onChange={set('min_lots')} />
             <Field label="Lot đến" value={draft.max_lots} disabled={locked} onChange={set('max_lots')} />
             <Field label="Tối đa lệnh mở" value={draft.max_open} disabled={locked} onChange={set('max_open')} />
-            <Field label="Rớt webhook (%)" value={draft.drop_rate} disabled={locked} onChange={set('drop_rate')} />
+            {IS_OPERATOR && <Field label="Rớt webhook (%)" value={draft.drop_rate} disabled={locked} onChange={set('drop_rate')} />}
           </div>
           <p className="mb-1.5 mt-3 text-xs text-muted">Mã giao dịch</p>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mã giao dịch của bot">
@@ -178,7 +182,7 @@ export const AutoTrade: React.FC<Props> = ({ account, bot, disabled, onSaved }) 
           <p className="mt-3 text-pretty text-xs text-muted">
             {running
               ? 'Tắt bot để chỉnh thông số. Lệnh bot đang mở vẫn tự đóng đúng giờ.'
-              : 'Thời gian giữ mỗi lệnh dao động 50–150% số giây đã đặt. Bot chạy trên broker-sim, đóng tab vẫn chạy.'}
+              : 'Thời gian giữ mỗi lệnh dao động 50–150% số giây đã đặt. Bot chạy trên máy chủ, đóng tab vẫn chạy.'}
           </p>
         </>
       ) : (

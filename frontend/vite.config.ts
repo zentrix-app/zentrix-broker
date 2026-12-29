@@ -13,6 +13,9 @@ export default defineConfig({
     port: 9101,
     proxy: {
       '/sim': 'http://127.0.0.1:9100',
+      '/my/': 'http://127.0.0.1:9100',
+      '/login': 'http://127.0.0.1:9100',
+      '/logout': 'http://127.0.0.1:9100',
       '/statements': 'http://127.0.0.1:9100',
       '/health': 'http://127.0.0.1:9100',
       '/oauth': 'http://127.0.0.1:9100',

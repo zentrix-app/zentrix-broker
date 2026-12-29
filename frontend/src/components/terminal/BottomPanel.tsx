@@ -4,6 +4,7 @@ import { Clawback, PositionView, Quote, Trade, WebhookStatus } from '../../types
 import { fmt, fmtSigned, fmtTime, trend, trendClass } from '../../lib/format';
 import { BotBadge, EmptyState, IconButton, SideBadge, WebhookBadge, cn } from '../ui';
 import { INSTRUMENTS } from '../../lib/instruments';
+import { IS_OPERATOR } from '../../lib/mode';
 
 type Tab = 'pos' | 'pending' | 'hist';
 
@@ -67,7 +68,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
   } else if (tab === 'pos' && positions!.length === 0) {
     body = <EmptyState icon={ChartCandlestick} title="Chưa có vị thế nào" body="Chọn khối lượng rồi bấm Buy hoặc Sell để mở lệnh đầu tiên trên tài khoản này." />;
   } else if (tab === 'hist' && history!.length === 0) {
-    body = <EmptyState icon={Receipt} title="Chưa có lệnh đóng" body="Lệnh đóng sẽ hiện ở đây cùng rebate và trạng thái webhook gửi sang Zentrix." />;
+    body = <EmptyState icon={Receipt} title="Chưa có lệnh đóng" body={IS_OPERATOR ? 'Lệnh đóng sẽ hiện ở đây cùng rebate và trạng thái webhook gửi sang Zentrix.' : 'Lệnh đóng sẽ hiện ở đây cùng rebate của từng lệnh.'} />;
   } else if (tab === 'pos' && mobile) {
     body = (
       <ul className="divide-y divide-line/60">
@@ -113,7 +114,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                   {`#${h.ticket} · ${fmtTime(h.close_time)}`}
                 </span>
                 <span className="mt-1 flex items-center gap-2">
-                  <WebhookBadge status={status} error={h.webhook_error} />
+                  {IS_OPERATOR && <WebhookBadge status={status} error={h.webhook_error} />}
                   {cb > 0 && <span className="num text-xs text-sell">Clawback −{fmt(cb)}</span>}
                 </span>
               </span>
@@ -127,7 +128,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                   <span className={trendClass(trend(h.profit))}>{fmtSigned(h.profit)}</span>
                 </span>
               </span>
-              {status !== 'DELIVERED' && (
+              {IS_OPERATOR && status !== 'DELIVERED' && (
                 <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
               )}
             </li>
@@ -194,7 +195,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
             <th className={cn(th, 'text-right')}>Lot</th>
             <th className={cn(th, 'text-right')}>P/L ({currency})</th>
             <th className={cn(th, 'text-right')}>Rebate ({currency})</th>
-            <th className={th}>Webhook</th>
+            {IS_OPERATOR && <th className={th}>Webhook</th>}
             <th className={cn(th, 'text-right')}>Mở → Đóng</th>
             <th className={th}>Đóng lúc</th>
             <th className={cn(th, 'sticky right-0 w-10 bg-surface')}>
@@ -223,15 +224,17 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                   {fmt(h.rebate_amount)}
                   {cb > 0 && <span className="block text-xs font-normal text-sell">Clawback −{fmt(cb)}</span>}
                 </td>
-                <td className={td}>
-                  <WebhookBadge status={status} error={h.webhook_error} />
-                </td>
+                {IS_OPERATOR && (
+                  <td className={td}>
+                    <WebhookBadge status={status} error={h.webhook_error} />
+                  </td>
+                )}
                 <td className={cn(td, 'text-right text-muted')}>
                   {h.open_price ? `${fmt(h.open_price, d)} → ${fmt(h.close_price, d)}` : '—'}
                 </td>
                 <td className={cn(td, 'text-muted')}>{fmtTime(h.close_time)}</td>
                 <td className="sticky right-0 bg-surface px-2 py-1 group-hover:bg-[#21252d]">
-                  {status !== 'DELIVERED' && (
+                  {IS_OPERATOR && status !== 'DELIVERED' && (
                     <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
                   )}
                 </td>

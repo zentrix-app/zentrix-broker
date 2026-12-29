@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Client, Account, WebhookLogItem } from '../../types';
 import { Place, TierFields } from '../users/TierFields';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
+import { IS_OPERATOR } from '../../lib/mode';
 import { Wallet, Plus, ShieldCheck } from 'lucide-react';
 
 interface PersonalAreaProps {
@@ -36,6 +37,12 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
     if (!currentClient) return;
     setLoading(true);
     try {
+      if (!IS_OPERATOR) {
+        await api.openOwnAccount({ platform, currency });
+        setIsOpeningAccount(false);
+        onAccountCreated();
+        return;
+      }
       const res = await api.createAccount({
         client_id: currentClient.client_id,
         platform,
@@ -57,7 +64,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
         });
       }
     } catch (err: any) {
-      alert('Lỗi tạo tài khoản: ' + err.message);
+      alert(err instanceof ApiError && err.code === 'TOO_MANY_ACCOUNTS' ? 'Mỗi khách mở được tối đa 5 tài khoản.' : 'Lỗi tạo tài khoản: ' + err.message);
     } finally {
       setLoading(false);
     }
@@ -126,7 +133,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
               )}
             </div>
             <p className="text-xs text-[#848E9C] mt-1 font-mono">
-              ClientID: {currentClient.client_id} · Email: {currentClient.email}
+              {IS_OPERATOR && `ClientID: ${currentClient.client_id} · `}Email: {currentClient.email}
             </p>
           </div>
         </div>
@@ -172,7 +179,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
                   </div>
                   <div className="mt-2 text-xs text-[#848E9C] flex items-center gap-4">
                     <span>Đòn bẩy: 1:100</span>
-                    <span>Server: Broker-Sim</span>
+                    <span>Server: Zentrix-Broker</span>
                     <span>Số dư: <strong className="text-white">{Number(balances[acc.account_number] ?? (acc.currency === 'USC' ? 1000000000 : 10000000)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {acc.currency}</strong></span>
                   </div>
                 </div>
@@ -187,7 +194,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
 
             {clientAccounts.length === 0 && (
               <div className="bg-[#181C24] p-8 rounded-lg border border-dashed border-[#282F3D] text-center text-[#848E9C]">
-                Khách hàng này chưa có tài khoản MT4/MT5 nào. Bấm nút "Mở Tài Khoản Mới" để tạo ngay!
+                Chưa có tài khoản MT4/MT5 nào. Bấm nút "Mở Tài Khoản Mới" để tạo ngay!
               </div>
             )}
           </div>
@@ -195,64 +202,70 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
 
         {/* Right Col: partner, tree place & SSO */}
         <div className="space-y-4">
-          <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] space-y-4">
-            <h3 className="font-bold text-sm text-white flex items-center gap-2 border-b border-[#282F3D] pb-3">
-              <ShieldCheck className="w-4 h-4 text-amber-400" /> Đối Tác & Tuyến Đại Lý
-            </h3>
+          {IS_OPERATOR && (
+            <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] space-y-4">
+              <h3 className="font-bold text-sm text-white flex items-center gap-2 border-b border-[#282F3D] pb-3">
+                <ShieldCheck className="w-4 h-4 text-amber-400" /> Đối Tác & Tuyến Đại Lý
+              </h3>
 
-            <div className="space-y-3">
-              <label className="flex items-center gap-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isPartner}
-                  onChange={(e) => setIsPartner(e.target.checked)}
-                  className="rounded bg-[#222834] border-[#3B4455] text-exness-yellow focus:ring-0"
-                />
-                <span className="text-sm font-medium text-white">Đăng ký làm IB Partner</span>
-              </label>
-
-              {isPartner && (
-                <div>
-                  <label className="text-xs text-[#848E9C] block mb-1">Mã partner:</label>
+              <div className="space-y-3">
+                <label className="flex items-center gap-3 cursor-pointer">
                   <input
-                    type="text"
-                    value={partnerCode}
-                    onChange={(e) => setPartnerCode(e.target.value)}
-                    placeholder="VD: P-EXNESS-99"
-                    className="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-exness-yellow"
+                    type="checkbox"
+                    checked={isPartner}
+                    onChange={(e) => setIsPartner(e.target.checked)}
+                    className="rounded bg-[#222834] border-[#3B4455] text-exness-yellow focus:ring-0"
                   />
-                </div>
-              )}
+                  <span className="text-sm font-medium text-white">Đăng ký làm IB Partner</span>
+                </label>
 
-              <TierFields
-                clients={clients}
-                clientId={currentClient.client_id}
-                value={place}
-                onChange={setPlace}
-                labelClassName="text-xs text-[#848E9C] block mb-1"
-                selectClassName="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-exness-yellow"
-              />
+                {isPartner && (
+                  <div>
+                    <label className="text-xs text-[#848E9C] block mb-1">Mã partner:</label>
+                    <input
+                      type="text"
+                      value={partnerCode}
+                      onChange={(e) => setPartnerCode(e.target.value)}
+                      placeholder="VD: P-EXNESS-99"
+                      className="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-exness-yellow"
+                    />
+                  </div>
+                )}
 
-              <button
-                onClick={handleUpdateClient}
-                disabled={loading}
-                className="w-full bg-[#2A3140] hover:bg-[#343D4F] text-white font-medium py-2 rounded text-xs transition"
-              >
-                Cập nhật & Bắn CLIENT_UPSERT Webhook
-              </button>
+                <TierFields
+                  clients={clients}
+                  clientId={currentClient.client_id}
+                  value={place}
+                  onChange={setPlace}
+                  labelClassName="text-xs text-[#848E9C] block mb-1"
+                  selectClassName="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-exness-yellow"
+                />
+
+                <button
+                  onClick={handleUpdateClient}
+                  disabled={loading}
+                  className="w-full bg-[#2A3140] hover:bg-[#343D4F] text-white font-medium py-2 rounded text-xs transition"
+                >
+                  Cập nhật & Bắn CLIENT_UPSERT Webhook
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] space-y-3">
             <h3 className="font-bold text-sm text-white border-b border-[#282F3D] pb-2">
-              Xác Thực SSO (OpenID Connect)
+              {IS_OPERATOR ? 'Xác Thực SSO (OpenID Connect)' : 'Đăng nhập Zentrix'}
             </h3>
             <p className="text-xs text-[#848E9C] leading-relaxed">
-              Tài khoản này có thể dùng để đăng nhập SSO trực tiếp vào Zentrix Frontend thông qua OpenID Connect Code Flow.
+              {IS_OPERATOR
+                ? 'Khách này đăng nhập Zentrix bằng email qua OpenID Connect; sub là client_id.'
+                : 'Ở app Zentrix, bấm nút đăng nhập bằng tài khoản sàn. Tài khoản này dùng được luôn, không cần mật khẩu.'}
             </p>
-            <div className="bg-[#131722] p-2.5 rounded font-mono text-xs text-[#848E9C] break-all border border-[#282F3D]">
-              sub: {currentClient.client_id}
-            </div>
+            {IS_OPERATOR && (
+              <div className="bg-[#131722] p-2.5 rounded font-mono text-xs text-[#848E9C] break-all border border-[#282F3D]">
+                sub: {currentClient.client_id}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -328,7 +341,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
                   disabled={loading}
                   className="bg-exness-yellow hover:bg-exness-yellowHover text-black font-bold px-5 py-2 rounded text-xs shadow"
                 >
-                  Tạo tài khoản & Bắn Webhook
+                  {IS_OPERATOR ? 'Tạo tài khoản & Bắn Webhook' : 'Mở tài khoản'}
                 </button>
               </div>
             </form>

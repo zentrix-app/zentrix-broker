@@ -405,6 +405,10 @@ func (b *Broker) openPosition(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	b.placeOrder(w, req)
+}
+
+func (b *Broker) placeOrder(w http.ResponseWriter, req OrderRequest) {
 	req.Symbol, req.Side = strings.ToUpper(req.Symbol), strings.ToUpper(req.Side)
 	pos, err := b.state.OpenPosition(req, b.market.Quote, b.now())
 	if err != nil {
@@ -749,6 +753,7 @@ func (b *Broker) getState(w http.ResponseWriter, _ *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(raw, &out)
 	}
+	delete(out, "sessions")
 	// Never hand out full inbox addresses.
 	clients := map[string]Client{}
 	for id, c := range b.state.Clients {

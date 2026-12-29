@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Trade, Clawback } from '../../types';
 import { WebhookInspector } from './WebhookInspector';
 import { api } from '../../lib/api';
-import { Zap, AlertTriangle, FileText, Send } from 'lucide-react';
+import { AlertTriangle, FileText, Send } from 'lucide-react';
 
 interface ChaosPanelProps {
   closedTrades: Trade[];
@@ -21,20 +21,6 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
   const [statementDate, setStatementDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [statementJson, setStatementJson] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(false);
-
-  const handleSeed = async () => {
-    if (!confirm('Khởi tạo dữ liệu mẫu (Seed 3 khách, 3 tài khoản, trades)?')) return;
-    setLoading(true);
-    try {
-      await api.seed();
-      onRefreshState();
-      alert('Đã khởi tạo dữ liệu mẫu thành công!');
-    } catch (err: any) {
-      alert('Lỗi khởi tạo: ' + err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handlePushAll = async () => {
     setLoading(true);
@@ -89,25 +75,7 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
       <WebhookInspector />
 
       {/* Top Section: Presets & Controls */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] flex flex-col justify-between">
-          <div>
-            <div className="flex items-center gap-2 text-exness-yellow font-bold text-sm mb-1">
-              <Zap className="w-4 h-4" /> Khởi Tạo Dữ Liệu Demo (Seed)
-            </div>
-            <p className="text-xs text-[#848E9C]">
-              Tạo nhanh 4 khách, mỗi người một tài khoản USD: sim-minh (F0), sim-lan (F1), sim-hung và sim-mai (F2 của Lan).
-            </p>
-          </div>
-          <button
-            onClick={handleSeed}
-            disabled={loading}
-            className="mt-4 bg-[#2A3140] hover:bg-exness-yellow hover:text-black text-white font-bold py-2 px-4 rounded text-xs transition shadow"
-          >
-            Chạy Seed Dữ Liệu
-          </button>
-        </div>
-
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-[#181C24] p-5 rounded-lg border border-[#282F3D] flex flex-col justify-between">
           <div>
             <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm mb-1">

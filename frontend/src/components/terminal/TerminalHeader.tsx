@@ -1,7 +1,8 @@
 import React from 'react';
-import { Check, ChevronsUpDown, RefreshCw, Users } from 'lucide-react';
+import { Check, ChevronsUpDown, LogOut, RefreshCw, Users } from 'lucide-react';
 import { Account, AccountView, Client } from '../../types';
 import { fmt, initials } from '../../lib/format';
+import { IS_OPERATOR } from '../../lib/mode';
 import { Avatar, Brand, IconButton, cn, useDropdown } from '../ui';
 
 export type AppView = 'terminal' | 'personal' | 'chaos';
@@ -78,8 +79,8 @@ export const AccountSwitcher: React.FC<SwitcherProps> = ({ client, accounts, act
           onClick={onChangeUser}
           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-hover"
         >
-          <Users className="size-4 text-muted" />
-          Đổi người giao dịch
+          {IS_OPERATOR ? <Users className="size-4 text-muted" /> : <LogOut className="size-4 text-muted" />}
+          {IS_OPERATOR ? 'Đổi người giao dịch' : 'Đăng xuất'}
         </button>
       </div>
     </div>
@@ -105,8 +106,8 @@ export const NavTabs: React.FC<{ view: AppView; onChange: (v: AppView) => void; 
   const items: [AppView, string][] = [
     ['terminal', 'Terminal'],
     ['personal', 'Khu cá nhân'],
-    ['chaos', 'Chaos'],
   ];
+  if (IS_OPERATOR) items.push(['chaos', 'Chaos']);
   return (
     <nav className="hidden items-center gap-1 lg:flex" aria-label="Khu vực">
       {items.map(([key, label]) => (

@@ -1,4 +1,5 @@
 import {
+  Account,
   SimulatorState,
   PushResult,
   AccountView,
@@ -16,12 +17,16 @@ import {
   VaultInfo,
   WebhooksResponse,
 } from '../types';
+import { IS_OPERATOR, goToSignIn } from './mode';
 import { getOperatorToken, reportLocked } from './operator';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() ?? '').replace(/\/+$/, '');
 
+// A customer's own API has the operator's paths under another root.
+const ROOT = IS_OPERATOR ? '/sim' : '/my';
+
 function apiUrl(path: string): string {
-  return `${API_BASE}${path}`;
+  return `${API_BASE}${path.replace(/^\/sim/, ROOT)}`;
 }
 
 /** Error from the simulator; code is set for refused orders (e.g. INSUFFICIENT_MARGIN). */
@@ -31,13 +36,16 @@ export class ApiError extends Error {
   }
 }
 
-/** Every call carries the operator token; a refused one locks the page again. */
+/** An operator's call carries his token, a customer's his session cookie. A refused one asks to sign in again. */
 async function simFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
-  const token = getOperatorToken();
+  const token = IS_OPERATOR ? getOperatorToken() : '';
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(apiUrl(path), { ...init, headers });
-  if (res.status === 401) reportLocked();
+  if (res.status === 401) {
+    if (IS_OPERATOR) reportLocked();
+    else goToSignIn();
+  }
   return res;
 }
 
@@ -46,7 +54,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await simFetch(path, init);
   } catch {
-    throw new ApiError('broker-sim unreachable', 'NETWORK');
+    throw new ApiError('broker unreachable', 'NETWORK');
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(body.error || res.statusText, body.code, res.status);
@@ -107,17 +115,11 @@ export const api = {
 
   resendTrade: (ticket: string) => postJSON<{ trade: Trade; webhook: PushResult }>(`/sim/trades/${ticket}/resend`),
 
-  async getState(): Promise<SimulatorState> {
-    const res = await simFetch('/sim/state');
-    if (!res.ok) throw new Error(`Failed to load state: ${res.statusText}`);
-    return res.json();
-  },
+  getState: () => request<SimulatorState>('/sim/state'),
 
-  async seed(): Promise<any> {
-    const res = await simFetch('/sim/seed', { method: 'POST' });
-    if (!res.ok) throw new Error('Failed to seed simulator data');
-    return res.json();
-  },
+  logout: () => fetch(`${API_BASE}/logout`, { method: 'POST' }),
+
+  openOwnAccount: (data: { platform: Account['platform']; currency: Account['currency'] }) => postJSON<{ account: Account }>('/sim/accounts', data),
 
   async createClient(data: {
     client_id?: string;

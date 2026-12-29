@@ -11,6 +11,9 @@ const DEFAULT_BACKEND_URL = 'https://broker-origin.zentrix.cash';
 
 const PROXY_PREFIXES = [
   '/sim/',
+  '/my/',
+  '/login',
+  '/logout',
   '/statements',
   '/health',
   '/oauth/',
