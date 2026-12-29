@@ -84,6 +84,7 @@ export const App: React.FC = () => {
   const modal = (
     <CreateClientModal
       open={modalOpen}
+      clients={clients ?? []}
       onClose={() => setModalOpen(false)}
       onCreated={() => {
         setModalOpen(false);
@@ -188,6 +189,7 @@ export const App: React.FC = () => {
         {view === 'personal' ? (
           <PersonalArea
             currentClient={client}
+            clients={clients ?? []}
             accounts={accounts}
             balances={balances}
             onAccountCreated={state.reload}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -189,6 +190,9 @@ type clientRequest struct {
 	Name          string `json:"name"`
 	IsPartner     bool   `json:"is_partner"`
 	PartnerCode   string `json:"partner_code"`
+	// Tier and ParentClientID place the client in the rebate tree; without a tier an existing client keeps his place.
+	Tier           string `json:"tier"`
+	ParentClientID string `json:"parent_client_id"`
 	// OpenAccount opens a trading account right away (USD or USC).
 	OpenAccount string `json:"open_account"`
 	Push        *bool  `json:"push"`
@@ -214,30 +218,49 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	if req.ClientID == "" {
 		req.ClientID = "sim-" + strings.ToLower(randomID(6))
 	}
-	if req.Name == "" {
-		req.Name = req.Email
-	}
 	// This API has no auth and the email receives sign-in codes, so it can never be moved to another inbox here.
 	email := strings.ToLower(strings.TrimSpace(req.Email))
+	var client Client
 	if old, exists := b.state.Client(req.ClientID); exists {
 		if email != old.Email && email != maskEmail(old.Email) {
 			return nil, fmt.Errorf("the email of an existing client cannot be changed")
 		}
+		client = *old
 		email = old.Email
 	}
 	if owner, taken := b.state.ClientByEmail(email); taken && owner.ClientID != req.ClientID {
 		return nil, fmt.Errorf("email is already used by another client")
 	}
-	verified := req.EmailVerified == nil || *req.EmailVerified
-	client, err := b.state.UpsertClient(Client{
-		ClientID: req.ClientID, Email: email, EmailVerified: verified,
-		Name: req.Name, IsPartner: req.IsPartner, PartnerCode: req.PartnerCode,
-	})
-	if err != nil {
+	client.ClientID, client.Email, client.IsPartner, client.PartnerCode = req.ClientID, email, req.IsPartner, req.PartnerCode
+	client.EmailVerified = req.EmailVerified == nil || *req.EmailVerified
+	client.Name = cmp.Or(req.Name, client.Name, email)
+
+	req.Tier = strings.ToUpper(req.Tier)
+	line := client.upsert()
+	line.Tier, line.ParentClientID, line.TierSince = req.Tier, req.ParentClientID, nil
+	if err := line.Validate(); err != nil {
 		return nil, err
 	}
+	if _, err := b.state.UpsertClient(client); err != nil {
+		return nil, err
+	}
+	var moved []Client
+	if req.Tier != "" {
+		var err error
+		if moved, err = b.state.PlaceClient(client.ClientID, req.Tier, req.ParentClientID, b.now()); err != nil {
+			return nil, err
+		}
+	}
+	if len(moved) == 0 {
+		moved = []Client{client}
+	}
 
-	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, client.upsert())}
+	events := b.clientEvents(moved)
+	for _, c := range moved {
+		if c.ClientID == client.ClientID {
+			client = c
+		}
+	}
 	out := map[string]any{"client": client.masked()}
 	if req.OpenAccount != "" {
 		acc, err := b.state.OpenAccount(client.ClientID, brokerv1.PlatformMT5, strings.ToUpper(req.OpenAccount))
@@ -251,6 +274,14 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 		out["webhook"] = b.push(ctx, events)
 	}
 	return out, nil
+}
+
+func (b *Broker) clientEvents(clients []Client) []brokerv1.WebhookEvent {
+	events := make([]brokerv1.WebhookEvent, len(clients))
+	for i, c := range clients {
+		events[i] = b.event(brokerv1.EventClientUpsert, c.upsert())
+	}
+	return events
 }
 
 type accountRequest struct {
@@ -642,14 +673,13 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
 
-// seedPeople is the spec's example, each with a USD account: sim-minh is the
-// broker's partner (the future F0); sim-lan (future F1), sim-hung and sim-mai (future F2)
-// are plain clients, their tier comes from referral codes inside Zentrix.
+// seedPeople is the spec's example, each with a USD account: sim-minh is the F0, sim-lan an F1 under him, sim-hung and
+// sim-mai are F2 under her.
 var seedPeople = []clientRequest{
-	{ClientID: "sim-minh", Email: "minh@example.com", Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", OpenAccount: "USD"},
-	{ClientID: "sim-lan", Email: "lan@example.com", Name: "Lan", OpenAccount: "USD"},
-	{ClientID: "sim-hung", Email: "hung@example.com", Name: "Hung", OpenAccount: "USD"},
-	{ClientID: "sim-mai", Email: "mai@example.com", Name: "Mai", OpenAccount: "USD"},
+	{ClientID: "sim-minh", Email: "minh@example.com", Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", Tier: brokerv1.TierF0, OpenAccount: "USD"},
+	{ClientID: "sim-lan", Email: "lan@example.com", Name: "Lan", Tier: brokerv1.TierF1, ParentClientID: "sim-minh", OpenAccount: "USD"},
+	{ClientID: "sim-hung", Email: "hung@example.com", Name: "Hung", Tier: brokerv1.TierF2, ParentClientID: "sim-lan", OpenAccount: "USD"},
+	{ClientID: "sim-mai", Email: "mai@example.com", Name: "Mai", Tier: brokerv1.TierF2, ParentClientID: "sim-lan", OpenAccount: "USD"},
 }
 
 // parseSeedEmails reads SIM_SEED_EMAILS, "sim-minh=a@b.c,sim-lan=d@e.f": real inboxes stay out of the code.
@@ -672,7 +702,7 @@ func parseSeedEmails(raw string) (map[string]string, error) {
 }
 
 // seed creates seedPeople with the emails of SIM_SEED_EMAILS, so sign-in codes reach a real inbox.
-// Seeding again moves an existing client only to an email set there.
+// Seeding again moves an existing client only to an email set there, and places one who has no tier yet.
 func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 	var out []map[string]any
 	updated := []string{}
@@ -682,11 +712,23 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 			p.Email = email
 		}
 		if old, exists := b.state.Client(p.ClientID); exists {
-			if !custom || old.Email == email {
+			moveEmail := custom && old.Email != email
+			if !moveEmail && old.Tier != "" {
 				continue
 			}
-			old.Email = email
-			if _, err := b.state.UpsertClient(*old); err != nil {
+			var err error
+			if moveEmail {
+				old.Email = email
+				_, err = b.state.UpsertClient(*old)
+			}
+			if err == nil && old.Tier == "" {
+				var moved []Client
+				moved, err = b.state.PlaceClient(p.ClientID, p.Tier, p.ParentClientID, b.now())
+				if len(moved) > 0 {
+					b.push(withSource(r.Context(), "seed"), b.clientEvents(moved))
+				}
+			}
+			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}

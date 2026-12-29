@@ -32,6 +32,22 @@ type BrokerClient struct {
 	ReportedAt       time.Time `json:"reported_at"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+	// The tree fields are those of the highest ranked report that carried a tier.
+	DisplayName    string    `json:"display_name,omitempty"`
+	Tier           string    `json:"tier,omitempty"`
+	ParentClientID string    `json:"parent_client_id,omitempty"`
+	TierSince      time.Time `json:"tier_since,omitzero"`
+	TierReportedAt time.Time `json:"tier_reported_at,omitzero"`
+	TierPending    bool      `json:"tier_pending"` // wallet-svc has yet to apply it
+}
+
+// TreeReportRank orders the tree reports of a client. A line cannot have been made before the moment it speaks of, so
+// a statement, dated 00:00, still outranks a webhook sent earlier that day when its explicit tier_since is later.
+func TreeReportRank(c ClientUpsert, reportedAt time.Time) time.Time {
+	if c.TierSince != nil && c.TierSince.After(reportedAt) {
+		return *c.TierSince
+	}
+	return reportedAt
 }
 
 // Statement sources and outcomes.
@@ -56,16 +72,4 @@ type StatementRecord struct {
 	LinesRejected int       `json:"lines_rejected"`
 	Error         *string   `json:"error,omitempty"`
 	ReceivedAt    time.Time `json:"received_at"`
-}
-
-// PartnerView is a broker-reported partner with its Zentrix membership, if any,
-// to help the admin pick the tenant's F0.
-type PartnerView struct {
-	ClientID     string     `json:"client_id"`
-	PartnerCode  *string    `json:"partner_code,omitempty"`
-	ReportedAt   time.Time  `json:"reported_at"`
-	TenantUserID *uuid.UUID `json:"tenant_user_id,omitempty"`
-	UserID       *uint64    `json:"user_id,omitempty"`
-	Role         *string    `json:"role,omitempty"`
-	Linked       bool       `json:"linked"`
 }

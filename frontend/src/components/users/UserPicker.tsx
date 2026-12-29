@@ -81,8 +81,13 @@ export const UserPicker: React.FC<Props> = (p) => {
                   <p className="truncate text-xs text-muted">
                     {`${c.client_id} · ${c.email}`}
                   </p>
-                  {(c.is_partner || !c.email_verified) && (
+                  {(c.tier || c.is_partner || !c.email_verified) && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {c.tier && (
+                        <span className="inline-flex h-5 items-center rounded-full bg-surface-2 px-2 text-xs font-medium">
+                          {c.parent_client_id ? `${c.tier} · dưới ${c.parent_client_id}` : c.tier}
+                        </span>
+                      )}
                       {c.is_partner && (
                         <span className="inline-flex h-5 items-center rounded-full bg-primary/15 px-2 text-xs font-medium text-primary-text">
                           {c.partner_code ? `Partner · ${c.partner_code}` : 'Partner'}
