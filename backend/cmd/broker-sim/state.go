@@ -25,6 +25,10 @@ type Client struct {
 	IsPartner     bool   `json:"is_partner"`
 	PartnerCode   string `json:"partner_code,omitempty"`
 	Wallet        string `json:"wallet,omitempty"` // BSC address the rebate is paid to
+	// Place in the rebate tree; empty until the operator sets it. See PlaceClient.
+	Tier           string     `json:"tier,omitempty"`
+	ParentClientID string     `json:"parent_client_id,omitempty"`
+	TierSince      *time.Time `json:"tier_since,omitempty"`
 }
 
 // Webhook delivery outcomes of a closed trade.
@@ -157,6 +161,42 @@ func (s *State) UpsertClient(c Client) (*Client, error) {
 	return &cp, s.save()
 }
 
+// PlaceClient puts a client into the rebate tree from now on and returns every client that moved, none when nothing
+// changed. There is one F0: a new one takes over the F1s of the old one, who becomes a customer without an agent.
+func (s *State) PlaceClient(id, tier, parent string, now time.Time) ([]Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.Clients[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown client %q", id)
+	}
+	if c.Tier == tier && c.ParentClientID == parent {
+		return nil, nil
+	}
+	since := now.UTC()
+	var moved []Client
+	move := func(c *Client, tier, parent string) {
+		c.Tier, c.ParentClientID, c.TierSince = tier, parent, &since
+		moved = append(moved, *c)
+	}
+	if tier == brokerv1.TierF0 {
+		for _, old := range s.Clients {
+			if old == c || old.Tier != brokerv1.TierF0 {
+				continue
+			}
+			for _, agent := range s.Clients {
+				if agent != c && agent.Tier == brokerv1.TierF1 && agent.ParentClientID == old.ClientID {
+					move(agent, brokerv1.TierF1, id)
+				}
+			}
+			move(old, brokerv1.TierF2, "")
+		}
+	}
+	move(c, tier, parent)
+	sort.Slice(moved, func(i, j int) bool { return moved[i].ClientID < moved[j].ClientID })
+	return moved, s.save()
+}
+
 func (s *State) Client(id string) (*Client, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,6 +296,7 @@ type MemberView struct {
 func (s *State) MemberView(c Client) MemberView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c.ParentClientID, c.TierSince = "", nil // who is above him is not his to read here
 	v := MemberView{
 		Clients: map[string]Client{c.ClientID: c}, Accounts: map[string]brokerv1.AccountUpsert{},
 		Balances: map[string]decimal.Decimal{}, Trades: []Trade{}, Clawbacks: []Clawback{},
@@ -665,5 +706,12 @@ func (s *State) Statement(date string) (*brokerv1.Statement, error) {
 }
 
 func (c Client) upsert() brokerv1.ClientUpsert {
-	return brokerv1.ClientUpsert{ClientID: c.ClientID, IsPartner: c.IsPartner, PartnerCode: c.PartnerCode}
+	line := brokerv1.ClientUpsert{
+		ClientID: c.ClientID, IsPartner: c.IsPartner, PartnerCode: c.PartnerCode, Name: c.Name,
+		Tier: c.Tier, ParentClientID: c.ParentClientID, TierSince: c.TierSince,
+	}
+	if strings.EqualFold(c.Name, c.Email) {
+		line.Name = "" // a client without a name: his inbox is not one
+	}
+	return line
 }
