@@ -135,11 +135,11 @@ const brandSwitch = {
 
 /** Zentrix wordmark from the `fullFrom` breakpoint up, icon only below it. */
 export const Brand: React.FC<{ onClick?: () => void; fullFrom?: keyof typeof brandSwitch }> = ({ onClick, fullFrom = 'sm' }) => (
-  <button type="button" onClick={onClick} aria-label="Zentrix Sim Broker" className="flex h-9 min-w-9 shrink-0 items-center rounded-lg">
+  <button type="button" onClick={onClick} aria-label="Zentrix Broker" className="flex h-9 min-w-9 shrink-0 items-center rounded-lg">
     <LogoMark className={brandSwitch[fullFrom].mark} />
     <span className={cn('items-center gap-2', brandSwitch[fullFrom].full)}>
       <img src="/logo.svg" alt="" width={129} height={20} className="h-5 w-auto" />
-      <span className={cn('whitespace-nowrap text-sm font-medium text-muted', brandSwitch[fullFrom].suffix)}>Sim Broker</span>
+      <span className={cn('whitespace-nowrap text-sm font-medium text-muted', brandSwitch[fullFrom].suffix)}>Broker</span>
     </span>
   </button>
 );

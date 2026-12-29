@@ -69,7 +69,7 @@ export const OperatorGate: React.FC<{ children: React.ReactNode }> = ({ children
               className="mt-2 h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none focus:border-primary"
             />
             <p id="operator-token-note" className={error ? 'mt-2 text-xs text-sell' : 'mt-2 text-xs text-muted'}>
-              {error || 'Trang này điều khiển sàn giả lập, chỉ dành cho người vận hành.'}
+              {error || 'Trang này thao tác thay mọi khách của sàn, chỉ dành cho người vận hành.'}
             </p>
             <PrimaryButton type="submit" disabled={!token.trim()} className="mt-5 w-full">
               Mở khóa

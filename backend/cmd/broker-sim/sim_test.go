@@ -64,14 +64,16 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp.insecurePicker = true // email sign-in has its own tests
+	idp.trustsHint = true // email sign-in has its own tests
 	h.idp = idp
 	h.broker = &Broker{
 		state: h.state, webhookURL: h.zentrix.URL, webhookSecret: secret,
 		statementToken: "tok", openControls: true, http: h.zentrix.Client(), now: time.Now,
 	}
 	idp.Register(mux)
+	idp.onRegistered = h.broker.announce
 	h.broker.Register(mux)
+	h.broker.RegisterMember(mux, idp)
 	return h
 }
 
@@ -129,29 +131,7 @@ func TestSSOWithTheLibrariesAuthSvcUses(t *testing.T) {
 
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	// Without login_hint the broker shows its sign-in page.
-	resp, err := noFollow.Get(authURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "Hung") {
-		t.Fatalf("login page: %d", resp.StatusCode)
-	}
-
-	// Picking a client on that page (form POST) redirects back with the code.
-	form := url.Values{}
-	u, _ := url.Parse(authURL)
-	for k, v := range u.Query() {
-		if k == "client_id" {
-			form.Set("oidc_client_id", v[0])
-			continue
-		}
-		form.Set(k, v[0])
-	}
-	form.Set("client_id", "sim-hung")
-	resp, err = noFollow.PostForm(h.sim.URL+"/authorize", form)
+	resp, err := noFollow.Get(authURL + "&login_hint=sim-hung")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"html/template"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts/brokerv1"
 )
 
 // IdP is a minimal OpenID Connect provider standing in for the broker SSO:
@@ -38,8 +39,9 @@ type IdP struct {
 	keyID        string
 	now          func() time.Time
 
-	sendCode       codeSender // nil: email sign-in is not configured
-	insecurePicker bool       // local scripts only: sign in as any client without a code
+	sendCode     codeSender // nil: email sign-in is not configured
+	trustsHint   bool       // local scripts only: login_hint signs in as any client without a code
+	onRegistered func(Client, *brokerv1.AccountUpsert)
 
 	mu     sync.Mutex
 	codes  map[string]*authCode
@@ -144,9 +146,30 @@ func rsaKeyID(pub *rsa.PublicKey) string {
 func (p *IdP) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/openid-configuration", p.discovery)
 	mux.HandleFunc("GET /jwks", p.jwks)
-	mux.HandleFunc("GET /authorize", p.authorize)
-	mux.HandleFunc("POST /authorize", p.authorize)
+	// Sign-in forms may be posted from this site only: nobody signs a visitor in to somebody else's account.
+	forms := http.NewServeMux()
+	forms.HandleFunc("GET /authorize", p.authorize)
+	forms.HandleFunc("POST /authorize", p.authorize)
+	forms.HandleFunc("GET /login", p.login)
+	forms.HandleFunc("POST /login", p.login)
+	forms.HandleFunc("POST /logout", p.logout)
+	sameSite := p.sameSite(forms)
+	for _, path := range []string{"/authorize", "/login", "/logout"} {
+		mux.Handle(path, sameSite)
+	}
 	mux.HandleFunc("POST /token", p.token)
+}
+
+// sameSite refuses what another site makes a browser post. The issuer is trusted by name because the proxy in front changes
+// the Host header, the only other clue from a browser without Sec-Fetch-Site.
+func (p *IdP) sameSite(next http.Handler) http.Handler {
+	protection := http.NewCrossOriginProtection()
+	if u, err := url.Parse(p.issuer); err == nil && u.Host != "" {
+		if err := protection.AddTrustedOrigin(u.Scheme + "://" + u.Host); err != nil {
+			log.Printf("sign-in trusts no origin by name: %v", err)
+		}
+	}
+	return protection.Handler(next)
 }
 
 func (p *IdP) discovery(w http.ResponseWriter, _ *http.Request) {
@@ -172,20 +195,8 @@ func (p *IdP) jwks(w http.ResponseWriter, _ *http.Request) {
 	}}})
 }
 
-var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Broker Simulator – Sign in</title>
-<style>body{font-family:system-ui;max-width:560px;margin:40px auto;padding:0 16px}
-button{padding:8px 14px;margin:4px 0;cursor:pointer}li{margin:6px 0}small{color:#666}</style></head>
-<body><h2>Broker Simulator SSO</h2>
-<p><small>Giả lập đăng nhập của sàn. Chọn khách để đăng nhập; id_token sẽ có <code>sub</code> = client_id.</small></p>
-<form method="post">{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
-<ul>{{range .Clients}}<li><button name="client_id" value="{{.ClientID}}">{{.Name}}</button>
-<small>{{.ClientID}} · {{.Email}}{{if .IsPartner}} · partner{{end}}{{if not .EmailVerified}} · email chưa xác minh{{end}}</small></li>
-{{else}}<li><small>Chưa có khách. Tạo bằng POST /sim/clients hoặc POST /sim/seed.</small></li>{{end}}</ul>
-</form></body></html>`))
-
-// authorize signs a client in with a code sent to their email. With the
-// insecure picker (local only) it lists the clients and honours login_hint.
+// authorize hands Zentrix a code for the customer signed in here. Without a session it runs the sign-in first, which also
+// registers a new email.
 func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
@@ -209,8 +220,7 @@ func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Every form carries the OIDC client_id as "oidc_client_id"; the picker's
-	// button uses "client_id" for the chosen broker client.
+	// Forms carry the OIDC client_id as "oidc_client_id".
 	if r.Method == http.MethodPost && r.PostForm.Get("oidc_client_id") != p.clientID {
 		http.Error(w, "unknown client_id", http.StatusBadRequest)
 		return
@@ -220,19 +230,12 @@ func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 		hidden[k] = q.Get(k)
 	}
 	sub := ""
-	if p.insecurePicker {
+	if p.trustsHint {
 		sub = q.Get("login_hint")
-		if r.Method == http.MethodPost {
-			sub = r.PostForm.Get("client_id")
-		}
-		if sub == "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = loginPage.Execute(w, map[string]any{"Clients": p.state.ClientList(), "Hidden": hidden})
-			return
-		}
-	} else {
+	}
+	if sub == "" {
 		var done bool
-		if sub, done = p.emailLogin(w, r, hidden); !done {
+		if sub, done = p.signIn(w, r, signInPage{Action: "/authorize", Hidden: hidden, ForZentrix: true}); !done {
 			return
 		}
 	}

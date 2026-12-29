@@ -25,7 +25,7 @@ func newEmailHarness(t *testing.T) *emailHarness {
 	t.Helper()
 	h := &emailHarness{harness: newHarness(t), sent: make(chan loginMail, 50), clock: time.Now()}
 	h.post(t, "/sim/seed", nil)
-	h.idp.insecurePicker = false
+	h.idp.trustsHint = false
 	h.idp.now = func() time.Time { return h.clock }
 	h.idp.sendCode = func(_ context.Context, m loginMail) error {
 		h.sent <- m
@@ -171,10 +171,8 @@ func TestUnknownEmailLooksTheSame(t *testing.T) {
 	if clean(known, "lan@example.com") != clean(unknown, "nobody@example.com") {
 		t.Fatal("the page tells which emails have an account")
 	}
-	select {
-	case s := <-h.sent:
-		t.Fatalf("mail sent to a stranger: %+v", s)
-	case <-time.After(50 * time.Millisecond):
+	if m := h.code(t); m.to != "nobody@example.com" {
+		t.Fatalf("a new email gets its code too: %+v", m)
 	}
 }
 

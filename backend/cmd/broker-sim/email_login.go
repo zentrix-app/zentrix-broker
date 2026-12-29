@@ -26,8 +26,12 @@ const (
 	loginResendWait   = time.Minute
 	loginEmailWindow  = time.Hour
 	loginPerEmail     = 5  // codes per email per window
-	loginTotal        = 40 // codes for everyone per window: protects the mail quota
-	resendURL         = "https://api.resend.com/emails"
+	loginPerVisitor   = 20 // codes per address per window
+	// Codes for everyone per window, which protects the mail quota. Counted apart, so strangers cannot use up the codes of
+	// customers.
+	loginTotal  = 40
+	signupTotal = 40
+	resendURL   = "https://api.resend.com/emails"
 )
 
 // codeSender delivers a sign-in code to an inbox.
@@ -39,12 +43,12 @@ type loginMail struct {
 	requested            time.Time
 }
 
-// pendingLogin is a sign-in waiting for its emailed code; sub is empty for an unknown email.
+// pendingLogin is a sign-in waiting for its emailed code. Once verified it waits for the name of a new customer.
 type pendingLogin struct {
-	sub      string
 	email    string
 	codeHash [32]byte
 	attempts int
+	verified bool
 	expires  time.Time
 }
 
@@ -105,9 +109,13 @@ func postResend(ctx context.Context, client *http.Client, endpoint, apiKey, from
 	return nil
 }
 
-// allowCode applies the limits to every email, known or not, so they reveal nothing. Needs mu.
-func (p *IdP) allowCode(email string, now time.Time) bool {
-	total := 0
+// allowCode applies the limits to every email, known or not. Needs mu.
+func (p *IdP) allowCode(email, ip string, now time.Time) bool {
+	_, known := p.state.ClientByEmail(email)
+	total, limit := 0, signupTotal
+	if known {
+		limit = loginTotal
+	}
 	for k, times := range p.sent {
 		kept := times[:0]
 		for _, t := range times {
@@ -120,17 +128,23 @@ func (p *IdP) allowCode(email string, now time.Time) bool {
 			continue
 		}
 		p.sent[k] = kept
-		if _, known := p.state.ClientByEmail(k); known {
+		if strings.HasPrefix(k, visitorKey) {
+			continue
+		}
+		if _, same := p.state.ClientByEmail(k); same == known {
 			total += len(kept)
 		}
 	}
-	mine := p.sent[email]
-	if len(mine) >= loginPerEmail || (len(mine) > 0 && now.Sub(mine[len(mine)-1]) < loginResendWait) || total >= loginTotal {
+	mine, visitor := p.sent[email], p.sent[visitorKey+ip]
+	if len(mine) >= loginPerEmail || (len(mine) > 0 && now.Sub(mine[len(mine)-1]) < loginResendWait) || len(visitor) >= loginPerVisitor || total >= limit {
 		return false
 	}
-	p.sent[email] = append(mine, now)
+	p.sent[email], p.sent[visitorKey+ip] = append(mine, now), append(visitor, now)
 	return true
 }
+
+// visitorKey marks the entries of IdP.sent that count an address; no email starts like this.
+const visitorKey = "ip "
 
 // startEmailLogin emails a code and returns the pending login id, or "" when the limits refuse it.
 func (p *IdP) startEmailLogin(email, device, ip string) string {
@@ -139,7 +153,6 @@ func (p *IdP) startEmailLogin(email, device, ip string) string {
 		return ""
 	}
 	code := fmt.Sprintf("%06d", n)
-	client, known := p.state.ClientByEmail(email)
 	now, id := p.now(), randomID(24)
 
 	p.mu.Lock()
@@ -148,128 +161,224 @@ func (p *IdP) startEmailLogin(email, device, ip string) string {
 			delete(p.logins, k)
 		}
 	}
-	if !p.allowCode(email, now) {
+	if !p.allowCode(email, ip, now) {
 		p.mu.Unlock()
 		return ""
 	}
-	l := &pendingLogin{email: email, codeHash: sha256.Sum256([]byte(id + code)), expires: now.Add(loginCodeTTL)}
-	if known {
-		l.sub = client.ClientID
-	}
-	p.logins[id] = l
+	p.logins[id] = &pendingLogin{email: email, codeHash: sha256.Sum256([]byte(id + code)), expires: now.Add(loginCodeTTL)}
 	p.mu.Unlock()
 
-	if known {
-		// Sent in the background: neither timing nor errors tell a stranger which emails exist.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			if err := p.sendCode(ctx, loginMail{to: email, code: code, device: device, ip: ip, requested: now}); err != nil {
-				log.Printf("sign-in code for %s not sent: %v", client.ClientID, err)
-			}
-		}()
-	}
+	// Sent in the background: the page does not wait for the mail service.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := p.sendCode(ctx, loginMail{to: email, code: code, device: device, ip: ip, requested: now}); err != nil {
+			log.Printf("sign-in code for %s not sent: %v", maskEmail(email), err)
+		}
+	}()
 	return id
 }
 
-// finishEmailLogin returns the signed-in client; a login ends after success or too many wrong codes.
-func (p *IdP) finishEmailLogin(id, code string) (sub, email string, alive bool) {
+// checkCode returns the email once its code is right; a login ends after too many wrong codes.
+func (p *IdP) checkCode(id, code string) (email string, verified, alive bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	l := p.logins[id]
 	if l == nil || p.now().After(l.expires) {
 		delete(p.logins, id)
-		return "", "", false
+		return "", false, false
+	}
+	if l.verified {
+		return l.email, false, false // a code works once
 	}
 	l.attempts++
 	sum := sha256.Sum256([]byte(id + strings.TrimSpace(code)))
-	if subtle.ConstantTimeCompare(sum[:], l.codeHash[:]) == 1 && l.sub != "" {
-		delete(p.logins, id)
-		return l.sub, l.email, false
+	if subtle.ConstantTimeCompare(sum[:], l.codeHash[:]) == 1 {
+		l.verified = true
+		return l.email, true, true
 	}
 	if l.attempts >= loginCodeAttempts {
 		delete(p.logins, id)
-		return "", l.email, false
+		return l.email, false, false
 	}
-	return "", l.email, true
+	return l.email, false, true
 }
 
-type emailPage struct {
-	Hidden  map[string]string
-	LoginID string
-	Email   string
-	Error   string
+// verifiedEmail is the email of a login whose code was right; take ends the login.
+func (p *IdP) verifiedEmail(id string, take bool) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	l := p.logins[id]
+	if l == nil || !l.verified || p.now().After(l.expires) {
+		return ""
+	}
+	if take {
+		delete(p.logins, id)
+	}
+	return l.email
 }
 
-// emailLogin runs the email and code steps; it returns the client once the code is right.
-func (p *IdP) emailLogin(w http.ResponseWriter, r *http.Request, hidden map[string]string) (string, bool) {
-	page := emailPage{Hidden: hidden}
-	if p.sendCode == nil {
-		page.Error = "Đăng nhập bằng email chưa được cấu hình."
-		renderEmailPage(w, http.StatusServiceUnavailable, page)
-		return "", false
-	}
+type signInPage struct {
+	Action     string // where the forms are sent
+	Hidden     map[string]string
+	ForZentrix bool // the customer comes from Zentrix and goes back there
+	Session    *Client
+	LoginID    string
+	NeedsName  bool
+	Email      string
+	Name       string
+	Error      string
+}
+
+// signIn runs the steps email, code and, for a new email, name. It returns the client once he is signed in, with the
+// session cookie set, and has answered the request otherwise.
+func (p *IdP) signIn(w http.ResponseWriter, r *http.Request, page signInPage) (string, bool) {
 	form := url.Values{}
 	if r.Method == http.MethodPost {
 		form = r.PostForm
 	}
+	if c, ok := p.signedIn(r); ok && !form.Has("email") && !form.Has("login_id") && !form.Has("other") {
+		if form.Has("continue") {
+			return c.ClientID, true
+		}
+		page.Session = &c
+		renderSignIn(w, http.StatusOK, page)
+		return "", false
+	}
+	if p.sendCode == nil {
+		page.Error = "Đăng nhập bằng email chưa được cấu hình."
+		renderSignIn(w, http.StatusServiceUnavailable, page)
+		return "", false
+	}
+
+	id := form.Get("login_id")
 	switch {
-	case form.Get("login_id") != "":
-		sub, email, alive := p.finishEmailLogin(form.Get("login_id"), form.Get("code"))
-		if sub != "" {
-			return sub, true
+	case id != "" && form.Has("name"):
+		return p.finishSignUp(w, page, id, form.Get("name"))
+	case id != "":
+		email, verified, alive := p.checkCode(id, form.Get("code"))
+		page.Email = email
+		if verified {
+			if c, known := p.state.ClientByEmail(email); known {
+				p.verifiedEmail(id, true)
+				return p.enter(w, c.ClientID)
+			}
+			page.LoginID, page.NeedsName = id, true
+			renderSignIn(w, http.StatusOK, page)
+			return "", false
 		}
-		page.Email, page.Error = email, "Mã đã hết hạn hoặc nhập sai quá nhiều lần. Hãy lấy mã mới."
+		page.Error = "Mã đã hết hạn hoặc nhập sai quá nhiều lần. Hãy lấy mã mới."
 		if alive {
-			page.LoginID, page.Error = form.Get("login_id"), "Mã không đúng, hãy thử lại."
+			page.LoginID, page.Error = id, "Mã không đúng, hãy thử lại."
 		}
-		renderEmailPage(w, http.StatusUnauthorized, page)
+		renderSignIn(w, http.StatusUnauthorized, page)
 	case form.Has("email"):
 		page.Email = strings.ToLower(strings.TrimSpace(form.Get("email")))
 		if addr, err := mail.ParseAddress(page.Email); err != nil || addr.Address != page.Email || len(page.Email) > 254 {
 			page.Error = "Email không hợp lệ."
-			renderEmailPage(w, http.StatusBadRequest, page)
+			renderSignIn(w, http.StatusBadRequest, page)
 			return "", false
 		}
 		if page.LoginID = p.startEmailLogin(page.Email, deviceName(r.UserAgent()), visitorIP(r)); page.LoginID == "" {
 			page.Error = "Bạn vừa yêu cầu mã. Hãy đợi một lúc rồi thử lại."
-			renderEmailPage(w, http.StatusTooManyRequests, page)
+			renderSignIn(w, http.StatusTooManyRequests, page)
 			return "", false
 		}
-		renderEmailPage(w, http.StatusOK, page)
+		renderSignIn(w, http.StatusOK, page)
 	default:
-		renderEmailPage(w, http.StatusOK, page)
+		renderSignIn(w, http.StatusOK, page)
 	}
 	return "", false
 }
 
-func renderEmailPage(w http.ResponseWriter, status int, page emailPage) {
+// finishSignUp opens the account of a verified new email.
+func (p *IdP) finishSignUp(w http.ResponseWriter, page signInPage, id, rawName string) (string, bool) {
+	page.Email, page.Name = p.verifiedEmail(id, false), rawName
+	if page.Email == "" {
+		page.Error = "Phiên đăng ký đã hết hạn. Hãy lấy mã mới."
+		renderSignIn(w, http.StatusUnauthorized, page)
+		return "", false
+	}
+	name, err := cleanName(rawName)
+	if err != nil {
+		page.LoginID, page.NeedsName, page.Error = id, true, err.Error()
+		renderSignIn(w, http.StatusBadRequest, page)
+		return "", false
+	}
+	email := p.verifiedEmail(id, true)
+	if email == "" { // the same form sent twice at once
+		page.Error = "Phiên đăng ký đã hết hạn. Hãy lấy mã mới."
+		renderSignIn(w, http.StatusUnauthorized, page)
+		return "", false
+	}
+	c, acc, isNew, err := p.state.Register(email, name, p.now())
+	if err != nil {
+		log.Printf("sign-up of %s failed: %v", maskEmail(email), err)
+		page.Error = "Chưa mở được tài khoản. Hãy thử lại sau."
+		renderSignIn(w, http.StatusInternalServerError, page)
+		return "", false
+	}
+	if isNew && p.onRegistered != nil {
+		go p.onRegistered(c, acc)
+	}
+	return p.enter(w, c.ClientID)
+}
+
+func (p *IdP) enter(w http.ResponseWriter, clientID string) (string, bool) {
+	if err := p.startSession(w, clientID); err != nil {
+		http.Error(w, "try again", http.StatusInternalServerError)
+		return "", false
+	}
+	return clientID, true
+}
+
+// login signs a customer in to the broker's own site.
+func (p *IdP) login(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	if _, done := p.signIn(w, r, signInPage{Action: "/login"}); done {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+}
+
+func renderSignIn(w http.ResponseWriter, status int, page signInPage) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	_ = emailLoginPage.Execute(w, page)
+	_ = signInTemplate.Execute(w, page)
 }
 
-var emailLoginPage = template.Must(template.New("email-login").Parse(`<!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Đăng nhập</title>
+var signInTemplate = template.Must(template.New("sign-in").Parse(`<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Zentrix Broker</title>
 <style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:#0a1117;color:#eef5f8}
 main{width:100%;max-width:400px}h1{font-size:24px;margin:0 0 8px}p{color:#c3d1da;line-height:1.5;margin:0 0 20px;overflow-wrap:anywhere}
 label{display:block;font-size:14px;margin-bottom:6px}input{width:100%;height:48px;padding:0 14px;font-size:16px;border-radius:12px;border:1px solid #2a3e4b;background:#101a22;color:inherit}
 input:focus-visible,button:focus-visible{outline:2px solid #00ff7f;outline-offset:2px}.code{font-size:24px;letter-spacing:8px;text-align:center}
 button{width:100%;height:48px;margin-top:16px;border:0;border-radius:12px;background:#00ff7f;color:#0a1117;font-size:16px;font-weight:600;cursor:pointer}
-.link{background:none;color:#c3d1da;font-weight:400;font-size:14px;text-decoration:underline;margin-top:8px}.err{color:#ffadbd;margin:0 0 16px}</style></head>
-<body><main>{{$hidden := .Hidden}}{{if .LoginID}}<h1>Nhập mã đăng nhập</h1>
-<p>Nếu {{.Email}} đã có tài khoản, bạn sẽ nhận được mã 6 số trong ít phút. Hãy xem cả mục Spam.</p>
-{{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}
-<form method="post" action="/authorize">{{range $k, $v := $hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}<input type="hidden" name="login_id" value="{{.LoginID}}">
+.link{background:none;color:#c3d1da;font-weight:400;font-size:14px;text-decoration:underline;margin-top:8px}.who{padding:12px 14px;border:1px solid #2a3e4b;border-radius:12px;background:#101a22}.who b{display:block;color:#eef5f8}.err{color:#ffadbd;margin:0 0 16px}</style></head>
+<body><main>{{define "hidden"}}{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}{{end}}{{define "error"}}{{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}{{end}}{{if .Session}}<h1>Tiếp tục với tài khoản này?</h1>
+<p class="who"><b>{{.Session.Name}}</b>{{.Session.Email}}</p>
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<button name="continue" value="1" autofocus>{{if .ForZentrix}}Đăng nhập Zentrix{{else}}Vào trang giao dịch{{end}}</button></form>
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<button class="link" name="other" value="1">Dùng tài khoản khác</button></form>
+{{else if .NeedsName}}<h1>Mở tài khoản mới</h1><p>{{.Email}} chưa có tài khoản sàn. Điền tên để mở, bạn sẽ có ngay một tài khoản MT5 với 10,000,000 USD.</p>
+{{template "error" .}}
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<input type="hidden" name="login_id" value="{{.LoginID}}">
+<label for="name">Họ và tên</label><input id="name" name="name" autocomplete="name" minlength="2" maxlength="100" value="{{.Name}}" required autofocus>
+<button>Mở tài khoản</button></form>
+{{else if .LoginID}}<h1>Nhập mã</h1>
+<p>Chúng tôi đã gửi mã 6 số tới {{.Email}}. Hãy xem cả mục Spam.</p>
+{{template "error" .}}
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<input type="hidden" name="login_id" value="{{.LoginID}}">
 <label for="code">Mã 6 số</label><input class="code" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
-<button>Đăng nhập</button></form>
-<form method="post" action="/authorize">{{range $k, $v := $hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}<button class="link">Dùng email khác hoặc lấy mã mới</button></form>
-{{else}}<h1>Đăng nhập</h1><p>Nhập email tài khoản sàn, chúng tôi sẽ gửi mã đăng nhập cho bạn.</p>
-{{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}
-<form method="post" action="/authorize">{{range $k, $v := $hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+<button>Tiếp tục</button></form>
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<button class="link" name="other" value="1">Dùng email khác hoặc lấy mã mới</button></form>
+{{else}}<h1>Đăng nhập hoặc mở tài khoản</h1><p>Nhập email, chúng tôi sẽ gửi mã cho bạn. Email mới sẽ được mở tài khoản sàn.</p>
+{{template "error" .}}
+<form method="post" action="{{.Action}}">{{template "hidden" .}}
 <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="254" value="{{.Email}}" required autofocus>
 <button>Gửi mã</button></form>{{end}}</main></body></html>`))

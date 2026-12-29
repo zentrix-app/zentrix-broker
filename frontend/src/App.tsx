@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Account, Client, SimulatorState, WebhookLogItem } from './types';
 import { api } from './lib/api';
+import { IS_OPERATOR, goToSignIn } from './lib/mode';
 import { usePolling } from './lib/usePolling';
 import { PersonalArea } from './components/personal/PersonalArea';
 import { ChaosPanel } from './components/chaos/ChaosPanel';
@@ -8,6 +9,7 @@ import { Terminal } from './components/terminal/Terminal';
 import { AppView, NavTabs, TerminalHeader } from './components/terminal/TerminalHeader';
 import { UserPicker } from './components/users/UserPicker';
 import { CreateClientModal } from './components/users/CreateClientModal';
+import { MemberStart } from './components/users/MemberStart';
 import { Brand } from './components/ui';
 
 const ACCOUNT_KEY = 'zentrix-sim.account';
@@ -37,7 +39,9 @@ export const App: React.FC = () => {
     return out;
   }, [accounts, state.data]);
 
-  const account = accounts.find((a) => a.account_number === accountNumber) ?? null;
+  const chosen = accounts.find((a) => a.account_number === accountNumber);
+  // A customer goes straight to his first account; an operator picks somebody's.
+  const account = chosen ?? (IS_OPERATOR ? null : (accounts[0] ?? null));
   const client = account ? (clients ?? []).find((c) => c.client_id === account.client_id) ?? null : null;
   const inTerminal = Boolean(account && client);
 
@@ -51,8 +55,8 @@ export const App: React.FC = () => {
 
   // A remembered account that no longer exists sends the user back to the picker.
   useEffect(() => {
-    if (state.data && accountNumber && !account) setAccountNumber(null);
-  }, [state.data, accountNumber, account]);
+    if (state.data && accountNumber && !chosen) setAccountNumber(null);
+  }, [state.data, accountNumber, chosen]);
 
   // broker-sim logs every webhook itself (Chaos → Webhook gửi sang Zentrix).
   const logWebhook = useCallback((_: WebhookLogItem) => undefined, []);
@@ -67,7 +71,12 @@ export const App: React.FC = () => {
     setAccountNumber(a.account_number);
     setView('terminal');
   };
-  const changeUser = () => {
+  const changeUser = async () => {
+    if (!IS_OPERATOR) {
+      await api.logout();
+      goToSignIn();
+      return;
+    }
     setAccountNumber(null);
     setView('terminal');
   };
@@ -91,6 +100,10 @@ export const App: React.FC = () => {
       </div>
     </header>
   );
+
+  if (!IS_OPERATOR && !inTerminal) {
+    return <MemberStart client={clients?.[0] ?? null} offline={Boolean(state.error)} onOpened={state.reload} onRetry={state.reload} onLogout={changeUser} />;
+  }
 
   if (!inTerminal && view === 'chaos') {
     return (
@@ -117,10 +130,6 @@ export const App: React.FC = () => {
           offline={Boolean(state.error)}
           header={pickerHeader}
           onPick={pick}
-          onSeed={async () => {
-            await api.seed();
-            await state.reload();
-          }}
           onCreateClient={() => setModalOpen(true)}
           onOpenAccount={async (c) => {
             await api.createAccount({ client_id: c.client_id, push: true });
@@ -146,7 +155,7 @@ export const App: React.FC = () => {
       onChangeUser={changeUser}
       onChangeView={setView}
       onRefresh={refreshAll}
-      onBrand={changeUser}
+      onBrand={IS_OPERATOR ? changeUser : () => setView('terminal')}
     />
   );
 
