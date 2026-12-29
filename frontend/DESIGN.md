@@ -1,18 +1,19 @@
-# DESIGN.md — Zentrix Sim Broker UI
+# DESIGN.md — Zentrix Broker UI
 
 Design decisions for the broker simulator frontend. When this file disagrees with a generic default, this file wins.
 
 ## Product
 
-- Brand: **Zentrix Sim Broker**, with the same logo as zentrix-frontend (`public/logo.svg`, icon in `public/favicon.svg`). Do not use any real broker's name, colours or logo.
-- The UI mimics a real web trading terminal so the team can play as a client and produce trades, rebates and webhooks for Zentrix.
+- Brand: **Zentrix Broker**, with the same logo as zentrix-frontend (`public/logo.svg`, icon in `public/favicon.svg`). Do not use any real broker's name, colours or logo.
+- The UI mimics a real web trading terminal where customers trade virtual money on accounts opened with their email. Its trades, rebates and webhooks go to Zentrix.
+- `/` is the customer's own terminal. `/ops` is the operator's console for every client; anything about webhooks, payouts or partners shows only there (`src/lib/mode.ts`).
 - UI copy is in Vietnamese; code and identifiers are in English.
 
 ## Screens
 
 | Screen | Layout (chosen wireframe) | File |
 | --- | --- | --- |
-| Pick a trader | A: grid of client cards; each account row opens the terminal | `src/components/users/UserPicker.tsx` |
+| Clients (`/ops`) | A: grid of client cards; each account row opens the terminal | `src/components/users/UserPicker.tsx` |
 | Terminal | A: 3 columns: watchlist 248px, chart + bottom panel 264px, order ticket 296px | `src/components/terminal/Terminal.tsx` |
 | Terminal (< 1024px) | metrics strip, chart, positions as list rows, sticky Sell / Lot / Buy bar | same file, mobile branch |
 | Personal Area, Chaos | Not redesigned yet: they keep the legacy `exness.*` palette under the new header | `src/components/personal`, `src/components/chaos` |

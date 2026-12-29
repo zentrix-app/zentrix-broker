@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Account, AccountView, Clawback, Client, Quote, Side, Trade } from '../../types';
 import { api } from '../../lib/api';
+import { IS_OPERATOR } from '../../lib/mode';
 import { useMediaQuery } from '../../lib/usePolling';
 import { fmt } from '../../lib/format';
 import { ErrorBanner, IconButton, LogoMark, PanelBoundary } from '../ui';
@@ -30,7 +31,7 @@ export interface TerminalProps {
   onChanged: () => void;
 }
 
-const OFFLINE_TEXT = 'Mất kết nối broker-sim (127.0.0.1:9100). Giá đang đứng, chưa đặt được lệnh.';
+const OFFLINE_TEXT = 'Mất kết nối máy chủ của sàn. Giá đang đứng, chưa đặt được lệnh.';
 
 export const Terminal: React.FC<TerminalProps> = (p) => {
   const desktop = useMediaQuery('(min-width: 1024px)');
@@ -112,7 +113,7 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
               disabled={p.offline}
               onSaved={p.onChanged}
             />
-            <RebatePayout client={p.client} disabled={p.offline} />
+            {IS_OPERATOR && <RebatePayout client={p.client} disabled={p.offline} />}
           </aside>
         </div>
       </div>
@@ -138,7 +139,7 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
         {p.view?.bot.enabled && <BotRunningPill compact />}
         <IconButton icon={RefreshCw} label="Tải lại dữ liệu" onClick={p.onRefresh} />
       </header>
-      {p.offline && <ErrorBanner text="Mất kết nối broker-sim. Giá đang đứng." onRetry={p.onRefresh} />}
+      {p.offline && <ErrorBanner text="Mất kết nối. Giá đang đứng." onRetry={p.onRefresh} />}
       <div className="scrollbar-clean flex gap-4 overflow-x-auto border-b border-line bg-surface px-3 py-2.5">
         <Metric label="Equity" value={m.equity} className="shrink-0" />
         <Metric label="Margin trống" value={m.free} className="shrink-0" />
@@ -153,9 +154,11 @@ export const Terminal: React.FC<TerminalProps> = (p) => {
       <div className="flex-1">
         <BottomPanel {...panelProps} mobile className="min-h-[240px]" />
       </div>
-      <div className="bg-surface">
-        <RebatePayout client={p.client} disabled={p.offline} />
-      </div>
+      {IS_OPERATOR && (
+        <div className="bg-surface">
+          <RebatePayout client={p.client} disabled={p.offline} />
+        </div>
+      )}
       <div className="sticky bottom-0 z-30 border-t border-line bg-surface p-2.5">
         {mobileError && (
           <p role="alert" className="mb-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger">

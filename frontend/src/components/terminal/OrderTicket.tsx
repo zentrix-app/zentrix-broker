@@ -4,6 +4,7 @@ import { Account, Quote, Side } from '../../types';
 import { api, ApiError } from '../../lib/api';
 import { INSTRUMENTS, expectedRebate, marginRequired, pipValue } from '../../lib/instruments';
 import { fmt } from '../../lib/format';
+import { IS_OPERATOR } from '../../lib/mode';
 import { Switch, cn } from '../ui';
 
 const ERRORS: Record<string, string> = {
@@ -12,7 +13,7 @@ const ERRORS: Record<string, string> = {
   INVALID_TP: 'Chốt lời phải cao hơn giá khi Buy, thấp hơn giá khi Sell.',
   INVALID_LOTS: 'Khối lượng từ 0.01 đến 100, tối đa 2 chữ số thập phân.',
   ACCOUNT_ARCHIVED: 'Tài khoản đã lưu trữ, không đặt lệnh được.',
-  NETWORK: 'Không kết nối được broker-sim.',
+  NETWORK: 'Không kết nối được máy chủ của sàn.',
 };
 
 export const orderErrorText = (e: unknown) =>
@@ -167,13 +168,15 @@ export const OrderTicket: React.FC<Props> = ({ account, symbol, quote, disabled,
           </dd>
         </div>
       </dl>
-      <label className="mt-4 flex cursor-pointer items-start gap-2.5 border-t border-line pt-3">
-        <Switch checked={dropWebhook} onChange={onDropWebhookChange} />
-        <span className="min-w-0">
-          <span className="block text-[13px]">Giả lập rớt webhook</span>
-          <span className="block text-xs text-muted">Lệnh đóng không gửi webhook, sao kê ngày sẽ bù</span>
-        </span>
-      </label>
+      {IS_OPERATOR && (
+        <label className="mt-4 flex cursor-pointer items-start gap-2.5 border-t border-line pt-3">
+          <Switch checked={dropWebhook} onChange={onDropWebhookChange} />
+          <span className="min-w-0">
+            <span className="block text-[13px]">Giả lập rớt webhook</span>
+            <span className="block text-xs text-muted">Lệnh đóng không gửi webhook, sao kê ngày sẽ bù</span>
+          </span>
+        </label>
+      )}
     </div>
   );
 };

@@ -89,7 +89,8 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	idp.insecurePicker = os.Getenv("SIM_INSECURE_LOGIN") == "true"
+	local := os.Getenv("SIM_INSECURE_LOGIN") == "true"
+	idp.trustsHint = local
 	admin, err := newEmailAdmin(os.Getenv("EMAIL_ADMIN_URL"), os.Getenv("EMAIL_SERVICE_TOKEN"))
 	if err != nil {
 		return err
@@ -97,13 +98,19 @@ func serve() error {
 	if key := os.Getenv("RESEND_API_KEY"); key != "" {
 		idp.sendCode = resendSender(&http.Client{Timeout: 15 * time.Second}, resendURL, key, env("RESEND_FROM", "Zentrix <onboarding@resend.dev>"), admin)
 	}
+	if local && idp.sendCode == nil {
+		idp.sendCode = func(_ context.Context, m loginMail) error {
+			log.Printf("sign-in code for %s: %s", m.to, m.code)
+			return nil
+		}
+	}
 	switch {
-	case idp.insecurePicker:
+	case local:
 		log.Print("WARNING: SIM_INSECURE_LOGIN=true, anyone can sign in as any client and control /sim/*; never use it on a public host")
 	case idp.sendCode == nil:
 		log.Print("sign-in is off: set RESEND_API_KEY to email codes, or SIM_INSECURE_LOGIN=true for local scripts")
 	}
-	if adminToken == "" && !idp.insecurePicker {
+	if adminToken == "" && !local {
 		log.Print("/sim/* is off: set SIM_ADMIN_TOKEN (>= 32 characters)")
 	}
 	seedEmails, err := parseSeedEmails(os.Getenv("SIM_SEED_EMAILS"))
@@ -113,7 +120,7 @@ func serve() error {
 	broker := &Broker{
 		seedEmails:     seedEmails,
 		adminToken:     adminToken,
-		openControls:   idp.insecurePicker && adminToken == "",
+		openControls:   local && adminToken == "",
 		state:          state,
 		webhookURL:     env("SIM_WEBHOOK_URL", "http://localhost:8082/api/v1/brokers/webhooks/sim"),
 		webhookSecret:  []byte(secret),
@@ -123,8 +130,10 @@ func serve() error {
 	}
 
 	mux := http.NewServeMux()
+	idp.onRegistered = broker.announce
 	idp.Register(mux)
 	broker.Register(mux)
+	broker.RegisterMember(mux, idp)
 
 	// Local CORS handler for development & Vite dev server
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +177,7 @@ func serve() error {
 
 // login signs a broker client in to auth-svc without a browser: it runs the
 // same Authorization Code + PKCE flow the frontend would, using login_hint to
-// skip the picker (needs SIM_INSECURE_LOGIN=true), and prints the Zentrix tokens.
+// skip the emailed code (needs SIM_INSECURE_LOGIN=true), and prints the Zentrix tokens.
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	authURL := fs.String("auth", env("SIM_AUTH_URL", "http://localhost:8080"), "auth-svc base URL")

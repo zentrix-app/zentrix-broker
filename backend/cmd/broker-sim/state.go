@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -100,6 +101,7 @@ type State struct {
 	NextAccount int64                              `json:"next_account"`
 	Payouts     []*Payout                          `json:"payouts,omitempty"`
 	NextPayout  int64                              `json:"next_payout,omitempty"`
+	Sessions    map[string]Session                 `json:"sessions,omitempty"`
 }
 
 func LoadState(path string) (*State, error) {
@@ -190,10 +192,39 @@ func (s *State) ClientList() []Client {
 func (s *State) OpenAccount(clientID, platform, currency string) (*brokerv1.AccountUpsert, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	acc, err := s.openAccount(clientID, platform, currency, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return acc, s.save()
+}
+
+// OpenOwnAccount is OpenAccount for a customer himself, who may have a few only.
+func (s *State) OpenOwnAccount(clientID, platform, currency string, now time.Time) (*brokerv1.AccountUpsert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open := 0
+	for _, a := range s.Accounts {
+		if a.ClientID == clientID {
+			open++
+		}
+	}
+	if open >= memberMaxAccounts {
+		return nil, tradingErr("TOO_MANY_ACCOUNTS", "at most %d accounts per customer", memberMaxAccounts)
+	}
+	acc, err := s.openAccount(clientID, platform, currency, now)
+	if err != nil {
+		return nil, err
+	}
+	return acc, s.save()
+}
+
+// openAccount must be called with mu held, and the state saved after it.
+func (s *State) openAccount(clientID, platform, currency string, at time.Time) (*brokerv1.AccountUpsert, error) {
 	if _, ok := s.Clients[clientID]; !ok {
 		return nil, fmt.Errorf("unknown client %q", clientID)
 	}
-	now := time.Now().UTC()
+	now := at.UTC()
 	acc := &brokerv1.AccountUpsert{
 		ClientID:      clientID,
 		AccountNumber: fmt.Sprint(s.NextAccount),
@@ -209,7 +240,45 @@ func (s *State) OpenAccount(clientID, platform, currency string) (*brokerv1.Acco
 	s.NextAccount++
 	s.Accounts[acc.AccountNumber] = acc
 	s.Balances[acc.AccountNumber] = initialBalance(currency)
-	return acc, s.save()
+	cp := *acc
+	return &cp, nil
+}
+
+// MemberView is the part of the state a customer may see: himself, his accounts and what happened on them.
+type MemberView struct {
+	Clients   map[string]Client                 `json:"clients"`
+	Accounts  map[string]brokerv1.AccountUpsert `json:"accounts"`
+	Balances  map[string]decimal.Decimal        `json:"balances"`
+	Trades    []Trade                           `json:"trades"`
+	Clawbacks []Clawback                        `json:"clawbacks"`
+}
+
+func (s *State) MemberView(c Client) MemberView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := MemberView{
+		Clients: map[string]Client{c.ClientID: c}, Accounts: map[string]brokerv1.AccountUpsert{},
+		Balances: map[string]decimal.Decimal{}, Trades: []Trade{}, Clawbacks: []Clawback{},
+	}
+	for n, a := range s.Accounts {
+		if a.ClientID == c.ClientID {
+			v.Accounts[n], v.Balances[n] = *a, s.balance(a)
+		}
+	}
+	for i := len(s.Trades) - 1; i >= 0 && len(v.Trades) < memberTrades; i-- {
+		t := *s.Trades[i]
+		if _, own := v.Accounts[t.AccountNumber]; own {
+			t.WebhookStatus, t.WebhookError, t.WebhookDelivered = "", "", false // between the broker and Zentrix
+			v.Trades = append(v.Trades, t)
+		}
+	}
+	slices.Reverse(v.Trades)
+	for _, cb := range s.Clawbacks {
+		if _, own := v.Accounts[cb.AccountNumber]; own {
+			v.Clawbacks = append(v.Clawbacks, *cb)
+		}
+	}
+	return v
 }
 
 func (s *State) Account(number string) (*brokerv1.AccountUpsert, bool) {

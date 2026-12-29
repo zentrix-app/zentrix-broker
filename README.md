@@ -15,7 +15,7 @@ Zentrix Broker Ingestion Service & Partner Simulator for the Zentrix Ecosystem.
 flowchart TB
     User["Trader / Developer\n(Browser)"] -->|"HTTPS"| CF["Cloudflare Worker\n(frontend/worker.ts)"]
     CF -->|"Static SPA assets"| SPA["Exness WebTrader SPA\n(frontend/)"]
-    CF -->|"/sim/*, /statements, /health,\n/oauth/*, /authorize, /token,\n/jwks, /.well-known/*"| Sim["broker-sim (:9100)\nOIDC IdP + Broker Simulator"]
+    CF -->|"/sim/*, /my/*, /login, /logout, /statements, /health,\n/oauth/*, /authorize, /token,\n/jwks, /.well-known/*"| Sim["broker-sim (:9100)\nOIDC IdP + Broker Simulator"]
     Sim -->|"Optional BSC Testnet payout\n(SIM_PAYOUT_* env)"| Vault["ZentrixRebateVault\n(BSC Testnet)"]
     Sim -->|"HMAC SHA-256 Webhook Push"| BrokerSvc["broker-svc (:8082)\nIngestion Service"]
     BrokerSvc -->|"Admin/JWT Ingest"| GoBE["zentrix-backend-go\n/api/v1/wallet/trades/*"]
@@ -73,10 +73,12 @@ sequenceDiagram
 - **Backend (`backend/`)**:
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), partner listing (`GET /api/v1/brokers/:broker/partners`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
   - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
+    - **Customer accounts**: anyone opens an account at `/login`, or during SSO at `/authorize`, with an email address, the 6-digit code sent to it and a name. A new customer gets an MT5 USD account with 10,000,000 virtual USD and may open up to 5. The sign-in lasts 7 days in an HttpOnly cookie, and Zentrix SSO reuses it with one click. Limits per hour: 5 codes per email, 20 per IP, 40 for known and 40 for new emails.
+    - **Customer API**: `/my/*` takes that cookie and only reaches the customer's own accounts; another account answers `404`. A customer's bot opens an order at most every 10 seconds.
     - **Demo accounts**: `POST /sim/seed` creates four clients with `@example.com` emails. Set `SIM_SEED_EMAILS=sim-minh=<email>,sim-lan=<email>` to send their sign-in codes to real inboxes; seeding again only changes the emails listed there.
-    - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the web terminal asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
+    - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the operator console at `/ops` asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
 - **Frontend (`frontend/`)**:
-  - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`), Personal Area, and Chaos Engineering Console.
+  - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`): `/` is the signed-in customer's terminal and Personal Area, `/ops` is the operator console for every client, with rebate payouts and the Chaos Engineering Console.
 
 ---
 
@@ -154,7 +156,7 @@ BROKER_PG_TEST_DSN=postgres://... BROKER_PG_OLD_TEST_DSN=postgres://... \
 
 ### Rebate Payout on BSC Testnet (Local & Staging Testnet Only)
 
-The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
+The operator console can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
 
 | Variable | Meaning |
 |---|---|
@@ -162,12 +164,12 @@ The terminal can pay a client's unpaid rebate (trades minus clawbacks, in USD) t
 | `SIM_PAYOUT_VAULT` | Vault address from `zentrix-contract/deployments/bsc-testnet.json` |
 | `SIM_PAYOUT_PRIVATE_KEY` | Testnet-only key of a wallet with **only** `RELAYER_ROLE` on that vault and some tBNB for gas; never the admin/deployer key |
 | `SIM_PAYOUT_EXPLORER` | Optional, default `https://testnet.bscscan.com` |
-| `RESEND_API_KEY` | Resend key that emails the 6-digit sign-in code; without it nobody can sign in |
+| `RESEND_API_KEY` | Resend key that emails the 6-digit sign-in code; without it nobody can sign in or open an account |
 | `RESEND_FROM` | Sender, e.g. `Zentrix <no-reply@zentrix.cash>`. The domain must be verified at Resend; the default `onboarding@resend.dev` only reaches the Resend account owner |
 | `EMAIL_ADMIN_URL` | Backend address on the same VPS, `http://127.0.0.1:8000`. The public address answers `404` on this API. Sign-in emails then use the text and sender set on the admin Email page and appear in its history. Empty, or backend down: built-in text |
 | `EMAIL_SERVICE_TOKEN` | Same value as on the backend, at least 32 characters. Set it together with `EMAIL_ADMIN_URL` or leave both empty |
-| `SIM_ADMIN_TOKEN` | Opens `/sim/*` and the web terminal, at least 32 characters. vault-watchdog uses it too, to read the payout ledger. The VPS deploy stops without it |
-| `SIM_INSECURE_LOGIN` | `true` brings back the client picker and `login_hint` (used by `broker-sim login`) without a code. Local machine only |
+| `SIM_ADMIN_TOKEN` | Opens `/sim/*` and the operator console at `/ops`, at least 32 characters. vault-watchdog uses it too, to read the payout ledger. The VPS deploy stops without it |
+| `SIM_INSECURE_LOGIN` | `true` accepts `login_hint` (used by `broker-sim login`) without a code, and writes sign-in codes to the log when `RESEND_API_KEY` is empty. Local machine only |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |
 
 ### Vault watchdog

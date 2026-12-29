@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronRight, Plus, Search, Sparkles, UserPlus, Users } from 'lucide-react';
+import { ChevronRight, Plus, Search, UserPlus, Users } from 'lucide-react';
 import { Account, Client } from '../../types';
 import { fmt, initials } from '../../lib/format';
 import { Avatar, EmptyState, ErrorBanner, PrimaryButton, SecondaryButton } from '../ui';
@@ -11,37 +11,17 @@ interface Props {
   offline: boolean;
   header: React.ReactNode;
   onPick: (client: Client, account: Account) => void;
-  onSeed: () => Promise<void>;
   onCreateClient: () => void;
   onOpenAccount: (client: Client) => Promise<void>;
   onRetry: () => void;
 }
 
-const SeedAndCreate: React.FC<Pick<Props, 'onSeed' | 'onCreateClient'>> = ({ onSeed, onCreateClient }) => {
-  const [busy, setBusy] = useState(false);
-  return (
-    <>
-      <SecondaryButton
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
-            await onSeed();
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Sparkles className="size-4" />
-        {busy ? 'Đang seed…' : 'Seed dữ liệu mẫu'}
-      </SecondaryButton>
-      <PrimaryButton onClick={onCreateClient}>
-        <UserPlus className="size-4" />
-        Tạo client
-      </PrimaryButton>
-    </>
-  );
-};
+const CreateButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <PrimaryButton onClick={onClick}>
+    <UserPlus className="size-4" />
+    Tạo client
+  </PrimaryButton>
+);
 
 export const UserPicker: React.FC<Props> = (p) => {
   const [q, setQ] = useState('');
@@ -72,9 +52,9 @@ export const UserPicker: React.FC<Props> = (p) => {
   } else if (p.clients.length === 0) {
     grid = (
       <div className="rounded-xl border border-line bg-surface">
-        <EmptyState icon={Users} title="Chưa có client nào" body="Seed bộ dữ liệu mẫu (Minh, Lan, Hùng) hoặc tạo client mới để bắt đầu giao dịch.">
-          <div className="mt-2 flex gap-2">
-            <SeedAndCreate onSeed={p.onSeed} onCreateClient={p.onCreateClient} />
+        <EmptyState icon={Users} title="Chưa có client nào" body="Khách tự đăng ký bằng email ở trang của sàn, hoặc bạn tạo giúp họ ở đây.">
+          <div className="mt-2">
+            <CreateButton onClick={p.onCreateClient} />
           </div>
         </EmptyState>
       </div>
@@ -173,11 +153,11 @@ export const UserPicker: React.FC<Props> = (p) => {
   return (
     <div className="min-h-dvh bg-bg">
       {p.header}
-      {p.offline && <ErrorBanner text="Không kết nối được broker-sim (127.0.0.1:9100). Kiểm tra `make run-sim` rồi thử lại." onRetry={p.onRetry} />}
+      {p.offline && <ErrorBanner text="Không kết nối được máy chủ của sàn." onRetry={p.onRetry} />}
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
         <div>
-          <h1 className="text-xl font-semibold">Chọn người giao dịch</h1>
-          <p className="mt-1 text-pretty text-[13px] text-muted">Vào vai một client của sàn. Chọn tài khoản để mở terminal.</p>
+          <h1 className="text-xl font-semibold">Khách của sàn</h1>
+          <p className="mt-1 text-pretty text-[13px] text-muted">Chọn tài khoản của một khách để xem và thao tác thay họ.</p>
         </div>
         <div className="flex flex-col gap-3 md:flex-row md:items-center">
           <label className="relative block md:w-72">
@@ -193,7 +173,7 @@ export const UserPicker: React.FC<Props> = (p) => {
             />
           </label>
           <div className="flex flex-wrap gap-2 md:ml-auto">
-            <SeedAndCreate onSeed={p.onSeed} onCreateClient={p.onCreateClient} />
+            <CreateButton onClick={p.onCreateClient} />
           </div>
         </div>
         {!(p.offline && p.clients === null) && grid}

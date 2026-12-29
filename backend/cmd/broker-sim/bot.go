@@ -164,7 +164,11 @@ func (b *Broker) putBot(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	cfg, err := b.state.SetBot(r.PathValue("number"), BotConfig{
+	b.saveBot(w, r.PathValue("number"), req)
+}
+
+func (b *Broker) saveBot(w http.ResponseWriter, number string, req botRequest) {
+	cfg, err := b.state.SetBot(number, BotConfig{
 		Enabled: req.Enabled, IntervalSec: req.IntervalSec, HoldSec: req.HoldSec, MinLots: req.MinLots,
 		MaxLots: req.MaxLots, Symbols: req.Symbols, MaxOpen: req.MaxOpen, DropRate: req.DropRate,
 	}, b.now())
