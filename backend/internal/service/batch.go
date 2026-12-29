@@ -12,8 +12,8 @@ import (
 
 // batch collects the outcome of a statement, CSV or webhook. A statement or CSV runs inside one transaction.
 //
-// Lock order: broker_clients by client_id, then trading_accounts by account_number. Every batch follows it. A webhook
-// commits its clients first and then holds at most one row, so no two writers can wait for each other.
+// Lock order: broker_clients by client_id, then trading_accounts by account_number. Every batch follows it and a
+// webhook event holds at most one of these rows, so no two writers can wait for each other.
 //
 // A rejected line fails validation before any SQL runs; an SQL error always fails the whole batch.
 type batch struct {
@@ -22,8 +22,6 @@ type batch struct {
 	res      *Result
 	accounts map[string]*entity.TradingAccount
 	log      *ingestLog
-	// treeChanged is set once a client line changed the rebate tree.
-	treeChanged bool
 }
 
 func (p *Processor) newBatch(tenantID uuid.UUID) *batch {
@@ -54,19 +52,12 @@ func (b *batch) statement(ctx context.Context, st *entity.Statement) error {
 	if err != nil {
 		return err
 	}
-	// A broker east of UTC may send tomorrow's statement; its lines hold from now, not from a future midnight.
-	if now := b.p.now(); reportedAt.After(now) {
-		reportedAt = now
-	}
 	clients := slices.Clone(st.Clients)
 	slices.SortStableFunc(clients, func(x, y entity.ClientUpsert) int { return strings.Compare(x.ClientID, y.ClientID) })
 	for _, c := range clients {
-		if err := b.line("client", c.ClientID, c, b.client(ctx, c, reportedAt)); err != nil {
+		if err := b.line("client", c.ClientID, c, b.p.client(ctx, b.tenantID, c, reportedAt)); err != nil {
 			return err
 		}
-	}
-	if err := b.emitTreeChanged(ctx); err != nil {
-		return err
 	}
 	if err := b.resolveAccounts(ctx, st.Accounts, st.Trades, st.Clawbacks); err != nil {
 		return err

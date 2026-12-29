@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zentrix-app/zentrix-broker/internal/entity"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/database"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/logger"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/messaging"
+	"github.com/zentrix-app/zentrix-broker/internal/entity"
 )
 
 var (
@@ -30,8 +29,7 @@ var (
 type Store interface {
 	// WithinTransaction runs fn in one transaction; row locks last until it returns.
 	WithinTransaction(ctx context.Context, fn func(context.Context) error) error
-	// UpsertClient runs inside WithinTransaction. treeChanged: the client's place in the tree now differs and is pending.
-	UpsertClient(ctx context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) (treeChanged bool, err error)
+	UpsertClient(ctx context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) error
 	// FindAccount returns nil, nil when the account is unknown.
 	FindAccount(ctx context.Context, tenantID uuid.UUID, accountNumber string) (*entity.TradingAccount, error)
 	// FindAccountForUpdate is FindAccount plus a row lock (inside WithinTransaction).
@@ -47,6 +45,7 @@ type Store interface {
 	// StatementHistory returns the tenant's earliest statement_date ("" if none) and the dates since from that need no
 	// pull: PROCESSED ones, and PARTIAL ones already tried since today.
 	StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error)
+	ListPartners(ctx context.Context, tenantID uuid.UUID) ([]entity.PartnerView, error)
 
 	// IngestReady is false until migration 000029; the methods below need it.
 	IngestReady(ctx context.Context) (bool, error)
@@ -148,52 +147,19 @@ func (p *Processor) ProcessWebhook(ctx context.Context, tenantID uuid.UUID, env 
 	}
 
 	b := p.newBatch(tenantID)
-	var clients, others []entity.WebhookEvent
 	for _, ev := range env.Events {
-		if ev.EventType == entity.EventClientUpsert {
-			clients = append(clients, ev)
-		} else {
-			others = append(others, ev)
-		}
-	}
-	// The tree is committed before any trade of the batch is, so no trade can overtake it.
-	if len(clients) > 0 {
-		if err := p.inTx(ctx, func(ctx context.Context) error { return b.clientEvents(ctx, clients) }); err != nil {
-			return nil, err
-		}
-	}
-	for _, ev := range others {
 		if err := b.webhookEvent(ctx, ev); err != nil {
 			return nil, err
 		}
 	}
-	// Those events commit one by one, holding one row lock each. If this last step fails the sender gets a 503 and
-	// resends everything, which is idempotent.
+	// Events commit one by one, so a webhook never holds two row locks. If this last step fails the sender gets a 503
+	// and resends everything, which is idempotent.
 	if err := p.inTx(ctx, func(ctx context.Context) error {
 		return p.saveIngestLog(ctx, tenantID, entity.IngestSourceWebhook, "", b.log)
 	}); err != nil {
 		return nil, err
 	}
 	return b.res, nil
-}
-
-// clientEvents applies the CLIENT_UPSERT events of a webhook in one transaction, by client_id as the lock order asks.
-func (b *batch) clientEvents(ctx context.Context, events []entity.WebhookEvent) error {
-	type keyed struct {
-		ref string
-		ev  entity.WebhookEvent
-	}
-	sorted := make([]keyed, len(events))
-	for i, ev := range events {
-		sorted[i] = keyed{eventKey(ev).Ref, ev}
-	}
-	slices.SortStableFunc(sorted, func(x, y keyed) int { return strings.Compare(x.ref, y.ref) })
-	for _, k := range sorted {
-		if err := b.webhookEvent(ctx, k.ev); err != nil {
-			return err
-		}
-	}
-	return b.emitTreeChanged(ctx)
 }
 
 // webhookEvent applies one event; only infrastructure errors are returned.
@@ -207,7 +173,7 @@ func (b *batch) webhookEvent(ctx context.Context, ev entity.WebhookEvent) error 
 			if reportedAt.IsZero() {
 				reportedAt = b.p.now()
 			}
-			err = b.client(ctx, c, reportedAt)
+			err = b.p.client(ctx, b.tenantID, c, reportedAt)
 		}
 	case entity.EventAccountUpsert:
 		var a entity.AccountUpsert
@@ -321,37 +287,16 @@ func (p *Processor) IngestTrades(ctx context.Context, tenantID uuid.UUID, trades
 	return b.res, nil
 }
 
-// client must run in a transaction; emitTreeChanged ends it.
-func (b *batch) client(ctx context.Context, c entity.ClientUpsert, reportedAt time.Time) error {
+// ListPartners returns broker-reported partners for the admin choosing the F0.
+func (p *Processor) ListPartners(ctx context.Context, tenantID uuid.UUID) ([]entity.PartnerView, error) {
+	return p.store.ListPartners(ctx, tenantID)
+}
+
+func (p *Processor) client(ctx context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	// tier_since defaults to the report time, so the same limits hold; one from the future would outrank every later report.
-	if c.Tier != "" {
-		dated := c
-		dated.TierSince = &reportedAt
-		if dated.Validate() != nil {
-			return errors.New("occurred_at is out of range")
-		}
-	}
-	changed, err := b.p.store.UpsertClient(ctx, b.tenantID, c, reportedAt.UTC())
-	b.treeChanged = b.treeChanged || changed
-	return infra(err)
-}
-
-// emitTreeChanged tells wallet-svc once per batch that broker_clients has pending tree changes.
-func (b *batch) emitTreeChanged(ctx context.Context) error {
-	if !b.treeChanged {
-		return nil
-	}
-	payload, err := json.Marshal(contracts.TreeChanged{SchemaVersion: contracts.CurrentSchemaVersion, TenantID: b.tenantID})
-	if err != nil {
-		return err
-	}
-	return b.p.emit(ctx, []*database.OutboxMessage{{
-		ID: uuid.New(), Service: contracts.ServiceBroker, Topic: contracts.TopicTreeEvents, Key: b.tenantID.String(),
-		Payload: payload, Status: database.OutboxStatusPending, CreatedAt: b.p.now().UTC(),
-	}})
+	return infra(p.store.UpsertClient(ctx, tenantID, c, reportedAt.UTC()))
 }
 
 func (p *Processor) account(ctx context.Context, tenantID uuid.UUID, a entity.AccountUpsert) error {

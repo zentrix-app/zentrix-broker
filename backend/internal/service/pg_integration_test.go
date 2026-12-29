@@ -155,6 +155,20 @@ func TestPG_TradeClaimsNeverUndoArchive(t *testing.T) {
 	}
 }
 
+func TestPG_StatementAndPartners(t *testing.T) {
+	p, _, tenant, _ := pgSetup(t)
+	ctx := context.Background()
+	st := statement([]entity.TradeLine{trade("T-1", "1", "10", "USD")}, nil)
+	st.Clients = []entity.ClientUpsert{{ClientID: "exn-hung", IsPartner: true, PartnerCode: "P1"}}
+	if _, err := p.ProcessStatement(ctx, tenant, st, entity.StatementSourceUpload); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := p.ListPartners(ctx, tenant)
+	if err != nil || len(parts) != 1 || parts[0].TenantUserID == nil {
+		t.Fatalf("partners=%+v err=%v", parts, err)
+	}
+}
+
 func TestPG_AccountLockAllowsFKInserts(t *testing.T) {
 	p, pool, tenant, _ := pgSetup(t)
 	ctx := context.Background()

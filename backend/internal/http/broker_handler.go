@@ -241,6 +241,30 @@ func (h *BrokerHandler) PullStatement(ctx echo.Context) error {
 	return response.Success(ctx, http.StatusOK, "statement pulled and processed", res)
 }
 
+// ListPartners handles GET /api/v1/brokers/{broker}/partners
+// @Summary List Broker Partners (F0 candidates)
+// @Description Clients the broker reports as partner / IB, with their Zentrix membership if they have logged in. A hint for creating the tenant's F0; it never changes the tree.
+// @Tags Brokers
+// @Produce json
+// @Param broker path string true "Broker Identifier" default(exness)
+// @Success 200 {object} response.ResponseModel{data=[]entity.PartnerView} "partners"
+// @Failure 403 {object} response.ResponseModel "Tenant outside the admin's scope"
+// @Failure 503 {object} response.ResponseModel "Database unavailable or not migrated, retry"
+// @Failure 404 {object} response.ResponseModel "Unknown broker"
+// @Security BearerAuth
+// @Router /brokers/{broker}/partners [get]
+func (h *BrokerHandler) ListPartners(ctx echo.Context) error {
+	tenantID, ok, err := h.brokerTenant(ctx)
+	if !ok {
+		return err
+	}
+	partners, err := h.processor.ListPartners(ctx.Request().Context(), tenantID)
+	if err != nil {
+		return h.fail(ctx, err)
+	}
+	return response.Success(ctx, http.StatusOK, "broker partners", partners)
+}
+
 // brokerTenant resolves the {broker} parameter within the admin's scope; when ok is false the response is already written.
 func (h *BrokerHandler) brokerTenant(ctx echo.Context) (tenantID uuid.UUID, ok bool, err error) {
 	tenantID, _, ok = h.brokers.Tenant(strings.ToLower(ctx.Param("broker")))

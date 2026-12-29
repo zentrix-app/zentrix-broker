@@ -41,22 +41,7 @@ definitions:
         type: string
       is_partner:
         type: boolean
-      name:
-        description: Name is shown until the client signs in to Zentrix.
-        type: string
-      parent_client_id:
-        description: 'ParentClientID is the F0 of an F1, or the F1 of an F2 (empty:
-          a customer without an agent).'
-        type: string
       partner_code:
-        type: string
-      tier:
-        description: Tier is F0, F1 or F2; empty means the line says nothing about
-          the tree.
-        type: string
-      tier_since:
-        description: 'TierSince is when the position started; default: when the line
-          was reported.'
         type: string
     type: object
   brokerv1.StatementTotals:
@@ -112,6 +97,23 @@ definitions:
         example: "2026-11-01T15:00:00Z"
         type: string
     type: object
+  entity.PartnerView:
+    properties:
+      client_id:
+        type: string
+      linked:
+        type: boolean
+      partner_code:
+        type: string
+      reported_at:
+        type: string
+      role:
+        type: string
+      tenant_user_id:
+        type: string
+      user_id:
+        type: integer
+    type: object
   entity.Statement:
     properties:
       accounts:
@@ -138,33 +140,6 @@ definitions:
           $ref: '#/definitions/brokerv1.TradeLine'
         type: array
     type: object
-  entity.Submission:
-    properties:
-      clawback_count:
-        type: integer
-      clawback_total_usd:
-        type: string
-      created_at:
-        type: string
-      file_name:
-        type: string
-      id:
-        type: string
-      rebate_total_usd:
-        type: string
-      reject_reason:
-        type: string
-      reviewed_at:
-        type: string
-      statement_date:
-        type: string
-      status:
-        type: string
-      submitted_by_email:
-        type: string
-      trade_count:
-        type: integer
-    type: object
   entity.WebhookEnvelope:
     properties:
       events:
@@ -174,42 +149,12 @@ definitions:
       schema_version:
         type: string
     type: object
-  http.rejectSubmissionRequest:
-    properties:
-      reason:
-        type: string
-    type: object
-  http.retryIngestResponse:
-    properties:
-      id:
-        type: string
-      status:
-        example: RESOLVED
-        type: string
-    type: object
   response.FieldError:
     properties:
       field:
         type: string
       message:
         type: string
-    type: object
-  response.Pagination:
-    properties:
-      limit:
-        type: integer
-      offset:
-        type: integer
-      page:
-        type: integer
-      page_size:
-        type: integer
-      total:
-        type: integer
-      total_items:
-        type: integer
-      total_pages:
-        type: integer
     type: object
   response.ResponseModel:
     properties:
@@ -222,20 +167,6 @@ definitions:
         type: array
       message:
         type: string
-      status_code:
-        type: integer
-      success:
-        type: boolean
-    type: object
-  response.ResponsePaginationModel:
-    properties:
-      data: {}
-      error:
-        type: string
-      message:
-        type: string
-      pagination:
-        $ref: '#/definitions/response.Pagination'
       status_code:
         type: integer
       success:
@@ -268,6 +199,49 @@ info:
   title: Zentrix Broker Ingestion Service API
   version: "1.0"
 paths:
+  /brokers/{broker}/partners:
+    get:
+      description: Clients the broker reports as partner / IB, with their Zentrix
+        membership if they have logged in. A hint for creating the tenant's F0; it
+        never changes the tree.
+      parameters:
+      - default: exness
+        description: Broker Identifier
+        in: path
+        name: broker
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: partners
+          schema:
+            allOf:
+            - $ref: '#/definitions/response.ResponseModel'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/entity.PartnerView'
+                  type: array
+              type: object
+        "403":
+          description: Tenant outside the admin's scope
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
+        "404":
+          description: Unknown broker
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
+        "503":
+          description: Database unavailable or not migrated, retry
+          schema:
+            $ref: '#/definitions/response.ResponseModel'
+      security:
+      - BearerAuth: []
+      summary: List Broker Partners (F0 candidates)
+      tags:
+      - Brokers
   /brokers/{broker}/statements:
     post:
       consumes:
@@ -375,157 +349,6 @@ paths:
       summary: Pull Daily Statement Now (pull)
       tags:
       - Brokers
-  /brokers/{broker}/submissions:
-    get:
-      parameters:
-      - default: exness
-        description: Broker Identifier
-        in: path
-        name: broker
-        required: true
-        type: string
-      - default: 1
-        description: Page
-        in: query
-        name: page
-        type: integer
-      - default: 20
-        description: Page size, at most 100
-        in: query
-        name: page_size
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: newest first
-          schema:
-            allOf:
-            - $ref: '#/definitions/response.ResponsePaginationModel'
-            - properties:
-                data:
-                  items:
-                    $ref: '#/definitions/entity.Submission'
-                  type: array
-              type: object
-        "403":
-          description: Tenant outside the admin's scope
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "404":
-          description: Unknown broker
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-      security:
-      - BearerAuth: []
-      summary: List Statement Submissions
-      tags:
-      - Brokers
-    post:
-      consumes:
-      - application/json
-      description: Any admin of the tenant, including the broker's own TENANT account.
-        The totals must match the lines. Nothing is credited until a SUPER_ADMIN approves
-        it.
-      parameters:
-      - default: exness
-        description: Broker Identifier
-        in: path
-        name: broker
-        required: true
-        type: string
-      - description: Name of the uploaded file, shown to the reviewer
-        in: query
-        name: file_name
-        type: string
-      - description: Daily statement
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/entity.Statement'
-      produces:
-      - application/json
-      responses:
-        "201":
-          description: waiting for approval
-          schema:
-            allOf:
-            - $ref: '#/definitions/response.ResponseModel'
-            - properties:
-                data:
-                  $ref: '#/definitions/entity.Submission'
-              type: object
-        "400":
-          description: Invalid statement or totals mismatch
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "403":
-          description: Tenant outside the admin's scope
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "404":
-          description: Unknown broker
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "409":
-          description: submission_already_pending or too_many_pending_submissions
-            (10 per broker)
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "422":
-          description: statement_date_too_old (more than 90 days)
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-      security:
-      - BearerAuth: []
-      summary: Hand In a Daily Statement For Approval
-      tags:
-      - Brokers
-  /brokers/ingest-failures/{id}/retry:
-    post:
-      description: SUPER_ADMIN, or an OPERATOR with access to the tenant. Runs the
-        stored statement line or webhook event again; the caller cannot change its
-        content.
-      parameters:
-      - description: Ingest failure UUID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: accepted
-          schema:
-            allOf:
-            - $ref: '#/definitions/response.ResponseModel'
-            - properties:
-                data:
-                  $ref: '#/definitions/http.retryIngestResponse'
-              type: object
-        "403":
-          description: Tenant outside the admin's scope
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "404":
-          description: Unknown failure
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "409":
-          description: Already resolved or ignored
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "422":
-          description: Still refused, with the reason
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-      security:
-      - BearerAuth: []
-      summary: Process a Refused Line Again
-      tags:
-      - Brokers
   /brokers/reports/csv:
     post:
       consumes:
@@ -576,92 +399,6 @@ paths:
       security:
       - BearerAuth: []
       summary: Upload Broker CSV Report
-      tags:
-      - Brokers
-  /brokers/submissions/{id}/approve:
-    post:
-      description: 'SUPER_ADMIN only: processes the statement as an upload, which
-        credits member balances. A submission is processed at most once.'
-      parameters:
-      - description: Submission UUID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: statement processed
-          schema:
-            allOf:
-            - $ref: '#/definitions/response.ResponseModel'
-            - properties:
-                data:
-                  $ref: '#/definitions/service.Result'
-              type: object
-        "404":
-          description: Unknown submission
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "409":
-          description: Already reviewed
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "503":
-          description: Database unavailable, still pending, retry
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-      security:
-      - BearerAuth: []
-      summary: Approve a Submitted Statement
-      tags:
-      - Brokers
-  /brokers/submissions/{id}/reject:
-    post:
-      consumes:
-      - application/json
-      description: SUPER_ADMIN only. Nothing is processed; the broker sees the reason
-        and may submit the date again.
-      parameters:
-      - description: Submission UUID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Reason, 1 to 500 characters
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/http.rejectSubmissionRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: rejected
-          schema:
-            allOf:
-            - $ref: '#/definitions/response.ResponseModel'
-            - properties:
-                data:
-                  $ref: '#/definitions/entity.Submission'
-              type: object
-        "400":
-          description: Missing reason
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "404":
-          description: Unknown submission
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-        "409":
-          description: Already reviewed
-          schema:
-            $ref: '#/definitions/response.ResponseModel'
-      security:
-      - BearerAuth: []
-      summary: Reject a Submitted Statement
       tags:
       - Brokers
   /brokers/webhooks/{broker}:

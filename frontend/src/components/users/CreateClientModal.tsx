@@ -2,26 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { Client, PushResult } from '../../types';
 import { api } from '../../lib/api';
-import { Place, TierFields } from './TierFields';
 import { IconButton, PrimaryButton, SecondaryButton } from '../ui';
 
 interface Props {
   open: boolean;
-  clients: Client[];
   onClose: () => void;
   onCreated: (client: Client, webhook?: PushResult) => void;
 }
 
-const noPlace: Place = { tier: '', parent: '' };
-
 const inputCls = 'h-9 w-full rounded-lg border border-line bg-bg px-2.5 text-sm placeholder:text-muted';
 
-export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onCreated }) => {
+export const CreateClientModal: React.FC<Props> = ({ open, onClose, onCreated }) => {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [isPartner, setIsPartner] = useState(false);
   const [partnerCode, setPartnerCode] = useState('');
-  const [place, setPlace] = useState<Place>(noPlace);
   const [openAccount, setOpenAccount] = useState<'USD' | 'USC' | ''>('USD');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -45,8 +40,6 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
         name: name.trim() || email.trim(),
         is_partner: isPartner,
         partner_code: isPartner ? partnerCode.trim() : '',
-        tier: place.tier,
-        parent_client_id: place.parent,
         open_account: openAccount,
         push: true,
       });
@@ -54,7 +47,6 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
       setName('');
       setIsPartner(false);
       setPartnerCode('');
-      setPlace(noPlace);
       onCreated(res.client, res.webhook);
     } catch (err) {
       setError((err as Error).message);
@@ -97,13 +89,6 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
               <input value={partnerCode} onChange={(e) => setPartnerCode(e.target.value)} placeholder="P-MINH" className={inputCls} />
             </label>
           )}
-          <TierFields
-            clients={clients}
-            value={place}
-            onChange={setPlace}
-            labelClassName="mb-1.5 block text-[13px] font-medium"
-            selectClassName={inputCls}
-          />
           <label className="block">
             <span className="mb-1.5 block text-[13px] font-medium">Mở sẵn tài khoản</span>
             <select value={openAccount} onChange={(e) => setOpenAccount(e.target.value as 'USD' | 'USC' | '')} className={inputCls}>

@@ -1,5 +1,3 @@
-export type Tier = 'F0' | 'F1' | 'F2';
-
 export interface Client {
   client_id: string;
   email: string;
@@ -8,9 +6,6 @@ export interface Client {
   partner_code?: string;
   email_verified: boolean;
   wallet?: string;
-  tier?: Tier;
-  parent_client_id?: string;
-  tier_since?: string;
 }
 
 export interface Account {
