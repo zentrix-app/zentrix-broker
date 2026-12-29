@@ -8,6 +8,76 @@
     },
     "basePath": "/api/v1",
     "paths": {
+        "/brokers/ingest-failures/{id}/retry": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN, or an OPERATOR with access to the tenant. Runs the stored statement line or webhook event again; the caller cannot change its content.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Brokers"
+                ],
+                "summary": "Process a Refused Line Again",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Ingest failure UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "accepted",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/response.ResponseModel"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/http.retryIngestResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "Tenant outside the admin's scope",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown failure",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "409": {
+                        "description": "Already resolved or ignored",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "422": {
+                        "description": "Still refused, with the reason",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    }
+                }
+            }
+        },
         "/brokers/reports/csv": {
             "post": {
                 "security": [
@@ -82,6 +152,146 @@
                     },
                     "503": {
                         "description": "Database or event bus unavailable, retry",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    }
+                }
+            }
+        },
+        "/brokers/submissions/{id}/approve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN only: processes the statement as an upload, which credits member balances. A submission is processed at most once.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Brokers"
+                ],
+                "summary": "Approve a Submitted Statement",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "statement processed",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/response.ResponseModel"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/service.Result"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown submission",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "409": {
+                        "description": "Already reviewed",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "503": {
+                        "description": "Database unavailable, still pending, retry",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    }
+                }
+            }
+        },
+        "/brokers/submissions/{id}/reject": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "SUPER_ADMIN only. Nothing is processed; the broker sees the reason and may submit the date again.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Brokers"
+                ],
+                "summary": "Reject a Submitted Statement",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Submission UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Reason, 1 to 500 characters",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.rejectSubmissionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "rejected",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/response.ResponseModel"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/entity.Submission"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Missing reason",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown submission",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "409": {
+                        "description": "Already reviewed",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
@@ -168,74 +378,6 @@
                     },
                     "503": {
                         "description": "Database or event bus unavailable, retry",
-                        "schema": {
-                            "$ref": "#/definitions/response.ResponseModel"
-                        }
-                    }
-                }
-            }
-        },
-        "/brokers/{broker}/partners": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Clients the broker reports as partner / IB, with their Zentrix membership if they have logged in. A hint for creating the tenant's F0; it never changes the tree.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "Brokers"
-                ],
-                "summary": "List Broker Partners (F0 candidates)",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "default": "exness",
-                        "description": "Broker Identifier",
-                        "name": "broker",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "partners",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/response.ResponseModel"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "type": "array",
-                                            "items": {
-                                                "$ref": "#/definitions/entity.PartnerView"
-                                            }
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "403": {
-                        "description": "Tenant outside the admin's scope",
-                        "schema": {
-                            "$ref": "#/definitions/response.ResponseModel"
-                        }
-                    },
-                    "404": {
-                        "description": "Unknown broker",
-                        "schema": {
-                            "$ref": "#/definitions/response.ResponseModel"
-                        }
-                    },
-                    "503": {
-                        "description": "Database unavailable or not migrated, retry",
                         "schema": {
                             "$ref": "#/definitions/response.ResponseModel"
                         }
@@ -410,6 +552,174 @@
                 }
             }
         },
+        "/brokers/{broker}/submissions": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Brokers"
+                ],
+                "summary": "List Statement Submissions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "exness",
+                        "description": "Broker Identifier",
+                        "name": "broker",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "default": 1,
+                        "description": "Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Page size, at most 100",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "newest first",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/response.ResponsePaginationModel"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/entity.Submission"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "Tenant outside the admin's scope",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown broker",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Any admin of the tenant, including the broker's own TENANT account. The totals must match the lines. Nothing is credited until a SUPER_ADMIN approves it.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Brokers"
+                ],
+                "summary": "Hand In a Daily Statement For Approval",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "exness",
+                        "description": "Broker Identifier",
+                        "name": "broker",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Name of the uploaded file, shown to the reviewer",
+                        "name": "file_name",
+                        "in": "query"
+                    },
+                    {
+                        "description": "Daily statement",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/entity.Statement"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "waiting for approval",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/response.ResponseModel"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/entity.Submission"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid statement or totals mismatch",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "403": {
+                        "description": "Tenant outside the admin's scope",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown broker",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "409": {
+                        "description": "submission_already_pending or too_many_pending_submissions (10 per broker)",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    },
+                    "422": {
+                        "description": "statement_date_too_old (more than 90 days)",
+                        "schema": {
+                            "$ref": "#/definitions/response.ResponseModel"
+                        }
+                    }
+                }
+            }
+        },
         "/health": {
             "get": {
                 "description": "Health check and service readiness probe for the broker service",
@@ -503,7 +813,23 @@
                 "is_partner": {
                     "type": "boolean"
                 },
+                "name": {
+                    "description": "Name is shown until the client signs in to Zentrix.",
+                    "type": "string"
+                },
+                "parent_client_id": {
+                    "description": "ParentClientID is the F0 of an F1, or the F1 of an F2 (empty: a customer without an agent).",
+                    "type": "string"
+                },
                 "partner_code": {
+                    "type": "string"
+                },
+                "tier": {
+                    "description": "Tier is F0, F1 or F2; empty means the line says nothing about the tree.",
+                    "type": "string"
+                },
+                "tier_since": {
+                    "description": "TierSince is when the position started; default: when the line was reported.",
                     "type": "string"
                 }
             }
@@ -588,32 +914,6 @@
                 }
             }
         },
-        "entity.PartnerView": {
-            "type": "object",
-            "properties": {
-                "client_id": {
-                    "type": "string"
-                },
-                "linked": {
-                    "type": "boolean"
-                },
-                "partner_code": {
-                    "type": "string"
-                },
-                "reported_at": {
-                    "type": "string"
-                },
-                "role": {
-                    "type": "string"
-                },
-                "tenant_user_id": {
-                    "type": "string"
-                },
-                "user_id": {
-                    "type": "integer"
-                }
-            }
-        },
         "entity.Statement": {
             "type": "object",
             "properties": {
@@ -653,6 +953,47 @@
                 }
             }
         },
+        "entity.Submission": {
+            "type": "object",
+            "properties": {
+                "clawback_count": {
+                    "type": "integer"
+                },
+                "clawback_total_usd": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "file_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "rebate_total_usd": {
+                    "type": "string"
+                },
+                "reject_reason": {
+                    "type": "string"
+                },
+                "reviewed_at": {
+                    "type": "string"
+                },
+                "statement_date": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "submitted_by_email": {
+                    "type": "string"
+                },
+                "trade_count": {
+                    "type": "integer"
+                }
+            }
+        },
         "entity.WebhookEnvelope": {
             "type": "object",
             "properties": {
@@ -667,6 +1008,26 @@
                 }
             }
         },
+        "http.rejectSubmissionRequest": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.retryIngestResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "example": "RESOLVED"
+                }
+            }
+        },
         "response.FieldError": {
             "type": "object",
             "properties": {
@@ -675,6 +1036,32 @@
                 },
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "response.Pagination": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer"
+                },
+                "offset": {
+                    "type": "integer"
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "total_items": {
+                    "type": "integer"
+                },
+                "total_pages": {
+                    "type": "integer"
                 }
             }
         },
@@ -693,6 +1080,27 @@
                 },
                 "message": {
                     "type": "string"
+                },
+                "status_code": {
+                    "type": "integer"
+                },
+                "success": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "response.ResponsePaginationModel": {
+            "type": "object",
+            "properties": {
+                "data": {},
+                "error": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "pagination": {
+                    "$ref": "#/definitions/response.Pagination"
                 },
                 "status_code": {
                     "type": "integer"

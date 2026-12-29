@@ -264,7 +264,7 @@ func TestPG_OldSchemaServesBrokersButNoAdmins(t *testing.T) {
 	require.EqualValues(t, 1, hits.Load())
 
 	admin := h.addAdmin("SUPER_ADMIN")
-	require.Equal(t, map[string]int{"upload": 503, "partners": 503, "csv": 503, "pull": 503}, h.callAll(envTenant, admin))
+	require.Equal(t, map[string]int{"upload": 503, "list": 503, "csv": 503, "pull": 503}, h.callAll(envTenant, admin))
 	require.EqualValues(t, 1, hits.Load())
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1`, envTenant.id))
 }
@@ -275,10 +275,10 @@ func (h *harness) callAll(tn tenant, admin uuid.UUID) map[string]int {
 	base := "/api/v1/brokers/" + tn.code
 	body, ct := csvForm(h.t, tn)
 	return map[string]int{
-		"upload":   h.admin(http.MethodPost, base+"/statements", statementJSON, "application/json", admin),
-		"partners": h.admin(http.MethodGet, base+"/partners", nil, "", admin),
-		"csv":      h.admin(http.MethodPost, "/api/v1/brokers/reports/csv", body, ct, admin),
-		"pull":     h.admin(http.MethodPost, base+"/statements/pull?date=2026-10-22", nil, "", admin),
+		"upload": h.admin(http.MethodPost, base+"/statements", statementJSON, "application/json", admin),
+		"list":   h.admin(http.MethodGet, base+"/submissions", nil, "", admin),
+		"csv":    h.admin(http.MethodPost, "/api/v1/brokers/reports/csv", body, ct, admin),
+		"pull":   h.admin(http.MethodPost, base+"/statements/pull?date=2026-10-22", nil, "", admin),
 	}
 }
 
@@ -287,14 +287,14 @@ func TestPG_RevokedAdminToken(t *testing.T) {
 	tn := addTenant(t, pool)
 	h := start(t, pool, true, tn)
 	super := h.addAdmin("SUPER_ADMIN")
-	partners := func() int {
-		return h.admin(http.MethodGet, "/api/v1/brokers/"+tn.code+"/partners", nil, "", super)
+	list := func() int {
+		return h.admin(http.MethodGet, "/api/v1/brokers/"+tn.code+"/submissions", nil, "", super)
 	}
-	require.Equal(t, 200, partners())
+	require.Equal(t, 200, list())
 	h.exec(`UPDATE admins SET sessions_revoked_at = NOW() + INTERVAL '1 minute' WHERE id = $1`, super)
-	require.Equal(t, map[string]int{"upload": 401, "partners": 401, "csv": 401, "pull": 401}, h.callAll(tn, super))
+	require.Equal(t, map[string]int{"upload": 401, "list": 401, "csv": 401, "pull": 401}, h.callAll(tn, super))
 	h.exec(`UPDATE admins SET sessions_revoked_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, super)
-	require.Equal(t, 200, partners(), "a token issued after the cut-off works")
+	require.Equal(t, 200, list(), "a token issued after the cut-off works")
 }
 
 func TestPG_BindingExploitLeavesNothing(t *testing.T) {
@@ -331,14 +331,14 @@ func TestPG_AdminScopeAndAudit(t *testing.T) {
 	const events = `SELECT COUNT(*) FROM outbox_messages WHERE key LIKE $1`
 	const audits = `SELECT COUNT(*) FROM admin_audit_logs WHERE tenant_id = $1 AND admin_id = $2 AND category = 'STATEMENT'`
 
-	require.Equal(t, map[string]int{"upload": 403, "partners": 403, "csv": 403, "pull": 403}, h.callAll(other, operator))
+	require.Equal(t, map[string]int{"upload": 403, "list": 403, "csv": 403, "pull": 403}, h.callAll(other, operator))
 	require.Zero(t, h.count(audits, other.id, operator))
 	require.Zero(t, h.count(`SELECT COUNT(*) FROM broker_statements WHERE tenant_id = $1`, other.id))
 
 	// In scope an operator may read and pull, never upload. No source is configured here, so the pull ends in 404.
 	h.exec(`UPDATE admins SET all_tenants = TRUE WHERE id = $1`, everywhere)
 	for _, id := range []uuid.UUID{operator, everywhere} {
-		require.Equal(t, map[string]int{"upload": 403, "partners": 200, "csv": 403, "pull": 404}, h.callAll(mine, id))
+		require.Equal(t, map[string]int{"upload": 403, "list": 200, "csv": 403, "pull": 404}, h.callAll(mine, id))
 		require.Zero(t, h.count(audits, mine.id, id))
 	}
 	for _, table := range []string{"broker_statements", "trading_accounts", "broker_clients"} {
@@ -346,7 +346,7 @@ func TestPG_AdminScopeAndAudit(t *testing.T) {
 	}
 	require.Zero(t, h.count(events, mine.id.String()+":%"))
 
-	require.Equal(t, map[string]int{"upload": 200, "partners": 200, "csv": 200, "pull": 404}, h.callAll(mine, super))
+	require.Equal(t, map[string]int{"upload": 200, "list": 200, "csv": 200, "pull": 404}, h.callAll(mine, super))
 	require.Equal(t, 2, h.count(audits, mine.id, super))
 	require.Equal(t, 2, h.count(events, mine.id.String()+":%"))
 	require.Equal(t, 1, h.count(`SELECT COUNT(*) FROM admin_audit_logs a JOIN broker_statements s ON s.id::text = a.target_id
@@ -354,11 +354,11 @@ func TestPG_AdminScopeAndAudit(t *testing.T) {
 
 	// The role comes from the database, not from the token.
 	h.exec(`UPDATE admins SET role = 'OPERATOR', all_tenants = TRUE WHERE id = $1`, super)
-	require.Equal(t, map[string]int{"upload": 403, "partners": 200, "csv": 403, "pull": 404}, h.callAll(mine, super))
+	require.Equal(t, map[string]int{"upload": 403, "list": 200, "csv": 403, "pull": 404}, h.callAll(mine, super))
 
 	h.exec(`UPDATE admins SET status = 'DISABLED' WHERE id = $1`, operator)
-	require.Equal(t, map[string]int{"upload": 401, "partners": 401, "csv": 401, "pull": 401}, h.callAll(mine, operator))
-	require.Equal(t, 401, h.admin(http.MethodGet, "/api/v1/brokers/"+mine.code+"/partners", nil, "", uuid.New()))
+	require.Equal(t, map[string]int{"upload": 401, "list": 401, "csv": 401, "pull": 401}, h.callAll(mine, operator))
+	require.Equal(t, 401, h.admin(http.MethodGet, "/api/v1/brokers/"+mine.code+"/submissions", nil, "", uuid.New()))
 }
 
 // statementServer answers any date with one trade and counts its calls.
@@ -523,7 +523,7 @@ func TestPG_TenantAccountOnlySubmits(t *testing.T) {
 	var failure uuid.UUID
 	require.NoError(t, pool.QueryRow(context.Background(), `SELECT id FROM ingest_failures WHERE tenant_id = $1`, mine.id).Scan(&failure))
 
-	require.Equal(t, map[string]int{"upload": 403, "partners": 403, "csv": 403, "pull": 403}, h.callAll(mine, broker))
+	require.Equal(t, map[string]int{"upload": 403, "list": 200, "csv": 403, "pull": 403}, h.callAll(mine, broker))
 
 	submit := "/api/v1/brokers/" + mine.code + "/submissions"
 	var sub submission

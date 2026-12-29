@@ -12,6 +12,7 @@ import {
   RebateSummary,
   Side,
   SimConfig,
+  Tier,
   Trade,
   VaultInfo,
   WebhooksResponse,
@@ -126,6 +127,8 @@ export const api = {
     name?: string;
     is_partner?: boolean;
     partner_code?: string;
+    tier?: Tier | '';
+    parent_client_id?: string;
     open_account?: 'USD' | 'USC' | '';
     push?: boolean;
   }): Promise<any> {
