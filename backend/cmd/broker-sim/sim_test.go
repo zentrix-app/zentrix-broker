@@ -229,13 +229,8 @@ func TestSeedMovesOnlyConfiguredEmails(t *testing.T) {
 	}
 	// Without a configured email the defaults must not replace a working inbox.
 	h.post(t, "/sim/seed", nil)
-	placed, _ := h.state.Client("sim-minh")
-	if placed.Tier != brokerv1.TierF0 || placed.TierSince == nil {
-		t.Fatalf("an old client without a tier must be placed: %+v", *placed)
-	}
-	old.Tier, old.TierSince = placed.Tier, placed.TierSince
-	if *placed != old {
-		t.Fatalf("client %+v, want %+v", *placed, old)
+	if got, _ := h.state.Client("sim-minh"); *got != old {
+		t.Fatalf("client %+v, want %+v", *got, old)
 	}
 	h.broker.seedEmails = map[string]string{"sim-minh": "minh@inbox.example"}
 	h.post(t, "/sim/seed", nil)

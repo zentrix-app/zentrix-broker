@@ -164,10 +164,7 @@ func (b *batch) stored(ctx context.Context, f *entity.IngestFailure, raw []byte)
 	if ev.OccurredAt.IsZero() {
 		ev.OccurredAt = f.CreatedAt // a late retry must not pass off old data as new
 	}
-	if err := b.webhookEvent(ctx, ev); err != nil {
-		return err
-	}
-	return b.emitTreeChanged(ctx)
+	return b.webhookEvent(ctx, ev)
 }
 
 // settleRetry closes the failure or counts one more refusal. ErrFailureNotOpen means someone closed it meanwhile, so

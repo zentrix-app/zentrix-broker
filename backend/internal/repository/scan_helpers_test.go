@@ -141,3 +141,81 @@ func TestScanTradingAccount_OtherError(t *testing.T) {
 		t.Fatalf("expected nil account on error, got %+v", acc)
 	}
 }
+
+func TestScanPartnerView_Success(t *testing.T) {
+	code := "PARTNER-1"
+	tenantUserID := uuid.New()
+	var userID uint64 = 42
+	role := "F0"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	scanner := &mockRowScanner{
+		scanFn: func(dest ...any) error {
+			if len(dest) != 7 {
+				t.Fatalf("expected 7 scan destinations, got %d", len(dest))
+			}
+			*(dest[0].(*string)) = "client-alpha"
+			*(dest[1].(**string)) = &code
+			*(dest[2].(*time.Time)) = now
+			*(dest[3].(**uuid.UUID)) = &tenantUserID
+			*(dest[4].(**uint64)) = &userID
+			*(dest[5].(**string)) = &role
+			*(dest[6].(*bool)) = true
+			return nil
+		},
+	}
+
+	p, err := scanPartnerView(scanner)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p == nil {
+		t.Fatal("expected non-nil partner view")
+	}
+	if p.ClientID != "client-alpha" || !p.Linked {
+		t.Errorf("partner basic mismatch: %+v", p)
+	}
+	if p.TenantUserID == nil || *p.TenantUserID != tenantUserID {
+		t.Errorf("tenant user id mismatch: %+v", p.TenantUserID)
+	}
+	if p.UserID == nil || *p.UserID != userID {
+		t.Errorf("user id mismatch: %+v", p.UserID)
+	}
+	if p.Role == nil || *p.Role != role {
+		t.Errorf("role mismatch: %+v", p.Role)
+	}
+}
+
+func TestScanPartnerView_UnlinkedPartner(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	scanner := &mockRowScanner{
+		scanFn: func(dest ...any) error {
+			if len(dest) != 7 {
+				t.Fatalf("expected 7 scan destinations, got %d", len(dest))
+			}
+			*(dest[0].(*string)) = "client-beta"
+			*(dest[1].(**string)) = nil
+			*(dest[2].(*time.Time)) = now
+			*(dest[3].(**uuid.UUID)) = nil
+			*(dest[4].(**uint64)) = nil
+			*(dest[5].(**string)) = nil
+			*(dest[6].(*bool)) = false
+			return nil
+		},
+	}
+
+	p, err := scanPartnerView(scanner)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p == nil {
+		t.Fatal("expected non-nil partner view")
+	}
+	if p.ClientID != "client-beta" || p.Linked != false {
+		t.Errorf("expected unlinked partner: %+v", p)
+	}
+	if p.TenantUserID != nil || p.UserID != nil || p.Role != nil || p.PartnerCode != nil {
+		t.Errorf("expected all optional fields nil: %+v", p)
+	}
+}

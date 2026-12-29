@@ -21,7 +21,7 @@ import (
 //     the day's trades (filling any webhook gap) and is the only channel for
 //     clawbacks, which the broker settles per order on each statement.
 //
-// The F0/F1/F2 tree comes only from the tier fields of ClientUpsert; partner status is stored but moves nobody.
+// The F0/F1/F2 tree is never set by the broker; partner status is a hint only.
 
 const SchemaVersion = "1.0"
 
@@ -63,26 +63,11 @@ var clawbackReasons = map[string]bool{
 	ReasonOther:      true,
 }
 
-// Tiers of the rebate tree: master, agent, trader.
-const (
-	TierF0 = "F0"
-	TierF1 = "F1"
-	TierF2 = "F2"
-)
-
-// ClientUpsert reports who a client is on the broker side and, with Tier, his place in the rebate tree.
+// ClientUpsert reports who a client is on the broker side.
 type ClientUpsert struct {
 	ClientID    string `json:"client_id"`
 	IsPartner   bool   `json:"is_partner"`
 	PartnerCode string `json:"partner_code,omitempty"`
-	// Name is shown until the client signs in to Zentrix.
-	Name string `json:"name,omitempty"`
-	// Tier is F0, F1 or F2; empty means the line says nothing about the tree.
-	Tier string `json:"tier,omitempty"`
-	// ParentClientID is the F0 of an F1, or the F1 of an F2 (empty: a customer without an agent).
-	ParentClientID string `json:"parent_client_id,omitempty"`
-	// TierSince is when the position started; default: when the line was reported.
-	TierSince *time.Time `json:"tier_since,omitempty"`
 }
 
 // AccountUpsert reports that a trading account belongs to a client.
@@ -172,7 +157,6 @@ func (w *WebhookEnvelope) Validate() error {
 const (
 	maxClientIDLen      = 100
 	maxPartnerCodeLen   = 100
-	maxNameLen          = 200
 	maxAccountNumberLen = 50
 	maxTicketLen        = 120
 	maxSymbolLen        = 20
@@ -207,9 +191,6 @@ func checkText(field, value string, limit int) error {
 	return nil
 }
 
-// minTierSince refuses the zero dates some systems send for "unknown".
-var minTierSince = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-
 func (c ClientUpsert) Validate() error {
 	if strings.TrimSpace(c.ClientID) == "" {
 		return errors.New("client_id is required")
@@ -217,48 +198,7 @@ func (c ClientUpsert) Validate() error {
 	if err := checkText("client_id", c.ClientID, maxClientIDLen); err != nil {
 		return err
 	}
-	if err := checkText("partner_code", c.PartnerCode, maxPartnerCodeLen); err != nil {
-		return err
-	}
-	if err := checkText("name", c.Name, maxNameLen); err != nil {
-		return err
-	}
-	return c.validateTier(time.Now())
-}
-
-func (c ClientUpsert) validateTier(now time.Time) error {
-	hasParent := strings.TrimSpace(c.ParentClientID) != ""
-	switch c.Tier {
-	case "":
-		if c.ParentClientID != "" || c.TierSince != nil {
-			return errors.New("parent_client_id and tier_since need a tier")
-		}
-		return nil
-	case TierF0:
-		if c.ParentClientID != "" {
-			return errors.New("an F0 has no parent_client_id")
-		}
-	case TierF1:
-		if !hasParent {
-			return errors.New("parent_client_id is required for an F1")
-		}
-	case TierF2:
-		if c.ParentClientID != "" && !hasParent {
-			return errors.New("parent_client_id is blank")
-		}
-	default:
-		return errors.New("tier must be F0, F1 or F2")
-	}
-	if err := checkText("parent_client_id", c.ParentClientID, maxClientIDLen); err != nil {
-		return err
-	}
-	if c.ParentClientID == c.ClientID {
-		return errors.New("a client cannot be his own parent")
-	}
-	if c.TierSince != nil && (c.TierSince.After(now.Add(WebhookTolerance)) || c.TierSince.Before(minTierSince)) {
-		return errors.New("tier_since is out of range")
-	}
-	return nil
+	return checkText("partner_code", c.PartnerCode, maxPartnerCodeLen)
 }
 
 func (a AccountUpsert) Validate() error {

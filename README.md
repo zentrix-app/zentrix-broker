@@ -71,11 +71,11 @@ sequenceDiagram
 ## Overview
 
 - **Backend (`backend/`)**:
-  - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
+  - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), partner listing (`GET /api/v1/brokers/:broker/partners`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
   - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
     - **Customer accounts**: anyone opens an account at `/login`, or during SSO at `/authorize`, with an email address, the 6-digit code sent to it and a name. A new customer gets an MT5 USD account with 10,000,000 virtual USD and may open up to 5. The sign-in lasts 7 days in an HttpOnly cookie, and Zentrix SSO reuses it with one click. Limits per hour: 5 codes per email, 20 per IP, 40 for known and 40 for new emails.
     - **Customer API**: `/my/*` takes that cookie and only reaches the customer's own accounts; another account answers `404`. A customer's bot opens an order at most every 10 seconds.
-    - **Demo accounts**: `POST /sim/seed` creates four clients with `@example.com` emails, placed as F0, F1 and two F2. Set `SIM_SEED_EMAILS=sim-minh=<email>,sim-lan=<email>` to send their sign-in codes to real inboxes; seeding again only changes the emails listed there and places those of the four who have no tier yet.
+    - **Demo accounts**: `POST /sim/seed` creates four clients with `@example.com` emails. Set `SIM_SEED_EMAILS=sim-minh=<email>,sim-lan=<email>` to send their sign-in codes to real inboxes; seeding again only changes the emails listed there.
     - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the operator console at `/ops` asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
 - **Frontend (`frontend/`)**:
   - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`): `/` is the signed-in customer's terminal and Personal Area, `/ops` is the operator console for every client, with rebate payouts and the Chaos Engineering Console.
@@ -132,6 +132,7 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
   | `POST /brokers/reports/csv` | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements/pull` | yes | yes | no (`403`) |
+  | `GET /brokers/:broker/partners` | yes | yes | no (`403`) |
   | `POST /brokers/ingest-failures/:id/retry` | yes | yes | no (`403`) |
   | `POST`, `GET /brokers/:broker/submissions` | yes | yes | yes |
   | `POST /brokers/submissions/:id/approve`, `/reject` | yes | no (`403`) | no (`403`) |
@@ -142,10 +143,9 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
 - **A `PARTIAL` day is pulled again** once per UTC day while it is within the last 7 days; a `PROCESSED` day never is.
 - **`broker_statements.error`** holds validation messages or a fixed text; database and network causes are only logged, without the statement URL.
 - **Statements and CSV files are all or nothing:** clients, accounts, events, the statement record and the audit row commit in one transaction. If it fails, only a `FAILED` statement row is kept. `statement_date` must be between 2000-01-01 and tomorrow (UTC).
-- **Rebate tree (F0/F1/F2):** it comes only from `tier`, `parent_client_id` and `tier_since` of the client lines. broker-svc stores a real change in `broker_clients` as pending and sends one `broker.tree-events` message per webhook or statement; wallet-svc applies it. The client lines of a webhook commit before its trades. A line ranks by its report time or its explicit `tier_since`, whichever is later, and never overwrites a higher ranked one.
 - **Lock order** for anything that writes several rows: `broker_clients` by `client_id`, then `trading_accounts` by `account_number`, then `broker_statement_lines`, then the tenant's `ingest_failures` lock.
 
-**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied. Without `000029`, data keeps flowing but refused lines and statement lines are not stored, and retry and submissions answer `503`. Without `000054`, a webhook or statement with a client line that carries `tier` or `name` fails with `503`; other data keeps flowing.
+**Deploy order: run the monolith's `cmd/migrate` to the end first (migrations `000006` to `000022`), then broker-svc.** Without them, webhooks and scheduled pulls of env brokers keep working, but every admin endpoint answers `503`. No restart is needed once they are applied. Without `000029`, data keeps flowing but refused lines and statement lines are not stored, and retry and submissions answer `503`.
 
 Integration tests need databases migrated by the monolith's `cmd/migrate`:
 

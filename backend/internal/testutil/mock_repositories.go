@@ -2,7 +2,6 @@
 package testutil
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +40,7 @@ type MockStore struct {
 	lines       map[key]entity.StatementLine
 	failures    []entity.IngestFailure
 
+	Partners []entity.PartnerView
 	FailWith error
 }
 
@@ -98,42 +98,22 @@ func (s *MockStore) WithinTransaction(ctx context.Context, fn func(context.Conte
 	return err
 }
 
-func (s *MockStore) UpsertClient(_ context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) (bool, error) {
+func (s *MockStore) UpsertClient(_ context.Context, tenantID uuid.UUID, c entity.ClientUpsert, reportedAt time.Time) error {
 	if s.FailWith != nil {
-		return false, s.FailWith
+		return s.FailWith
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := key{tenantID, c.ClientID}
-	row, ok := s.clients[k]
-	row.TenantID, row.ExternalClientID = tenantID, c.ClientID
-	if !ok || !reportedAt.Before(row.ReportedAt) {
-		row.IsPartner, row.PartnerCode, row.ReportedAt = c.IsPartner, nil, reportedAt
-		if c.PartnerCode != "" {
-			row.PartnerCode = &c.PartnerCode
-		}
-		row.DisplayName = cmp.Or(c.Name, row.DisplayName)
+	if existing, ok := s.clients[k]; ok && reportedAt.Before(existing.ReportedAt) {
+		return nil
 	}
-	changed := false
-	if rank := entity.TreeReportRank(c, reportedAt); c.Tier != "" && !rank.Before(row.TierReportedAt) {
-		changed = row.Tier != c.Tier || row.ParentClientID != c.ParentClientID || (c.TierSince != nil && !c.TierSince.Equal(row.TierSince))
-		row.TierReportedAt = rank
-		if changed {
-			row.Tier, row.ParentClientID, row.TierSince, row.TierPending = c.Tier, c.ParentClientID, reportedAt, true
-			if c.TierSince != nil {
-				row.TierSince = *c.TierSince
-			}
-		}
+	var code *string
+	if c.PartnerCode != "" {
+		code = &c.PartnerCode
 	}
-	s.clients[k] = row
-	return changed, nil
-}
-
-// Client returns what is stored about a broker client; the zero value when nothing is.
-func (s *MockStore) Client(tenantID uuid.UUID, clientID string) entity.BrokerClient {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.clients[key{tenantID, clientID}]
+	s.clients[k] = entity.BrokerClient{TenantID: tenantID, ExternalClientID: c.ClientID, IsPartner: c.IsPartner, PartnerCode: code, ReportedAt: reportedAt}
+	return nil
 }
 
 func (s *MockStore) FindAccount(_ context.Context, tenantID uuid.UUID, accountNumber string) (*entity.TradingAccount, error) {
@@ -239,6 +219,13 @@ func (s *MockStore) StatementHistory(_ context.Context, tenantID uuid.UUID, from
 	return earliest, done, nil
 }
 
+func (s *MockStore) ListPartners(context.Context, uuid.UUID) ([]entity.PartnerView, error) {
+	if s.FailWith != nil {
+		return nil, s.FailWith
+	}
+	return append([]entity.PartnerView{}, s.Partners...), nil
+}
+
 func (s *MockStore) IngestReady(context.Context) (bool, error) { return true, s.FailWith }
 
 func (s *MockStore) SaveStatementLines(_ context.Context, tenantID uuid.UUID, _ string, lines []entity.StatementLine) error {
@@ -309,17 +296,14 @@ func (s *MockStore) updateOpen(id uuid.UUID, change func(*entity.IngestFailure))
 	return false, s.FailWith
 }
 
-// MockPublisher records rebate, partner and tree events published to event bus.
+// MockPublisher records rebate and partner events published to event bus.
 type MockPublisher struct {
 	mu     sync.Mutex
 	Events []contracts.RebateEvent
 	Keys   []string
 	// Partner holds statement.processed and other partner events.
 	Partner []contracts.PartnerEvent
-	Tree    []contracts.TreeChanged
-	// Topics lists every published message in order.
-	Topics []string
-	Err    error
+	Err     error
 }
 
 func NewMockPublisher() *MockPublisher {
@@ -331,13 +315,6 @@ func (p *MockPublisher) Publish(_ context.Context, topic, key string, payload []
 	defer p.mu.Unlock()
 	if p.Err != nil {
 		return p.Err
-	}
-	p.Topics = append(p.Topics, topic)
-	if topic == contracts.TopicTreeEvents {
-		var ev contracts.TreeChanged
-		err := json.Unmarshal(payload, &ev)
-		p.Tree = append(p.Tree, ev)
-		return err
 	}
 	if topic == contracts.TopicPartnerEvents {
 		var ev contracts.PartnerEvent

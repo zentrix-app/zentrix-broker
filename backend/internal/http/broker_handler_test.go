@@ -16,6 +16,7 @@ import (
 	"github.com/zentrix-app/zentrix-broker/pkg/core/logger"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/security/jwttest"
 	"github.com/zentrix-app/zentrix-broker/internal/config"
+	"github.com/zentrix-app/zentrix-broker/internal/entity"
 	"github.com/zentrix-app/zentrix-broker/internal/registry"
 	"github.com/zentrix-app/zentrix-broker/internal/service"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/adminaccess"
@@ -40,6 +41,7 @@ func setupTestApp(t *testing.T) *echo.Echo {
 	e := echo.New()
 	testKeys = jwttest.NewPair(t)
 	testStore = testutil.NewMockStore()
+	testStore.Partners = []entity.PartnerView{{ClientID: "exn-minh"}}
 	testPub = testutil.NewMockPublisher()
 	log := logger.NewZapLogger(logger.InitLogger(logger.LoggerConfig{Level: "info", Stdout: false}))
 	processor := service.NewProcessor(testStore, testPub, log)
@@ -229,6 +231,7 @@ func TestAdminRoutesRequireAdmin(t *testing.T) {
 		{"POST", "/api/v1/brokers/reports/csv"},
 		{"POST", "/api/v1/brokers/exness/statements"},
 		{"POST", "/api/v1/brokers/exness/statements/pull?date=2026-10-22"},
+		{"GET", "/api/v1/brokers/exness/partners"},
 		{"POST", "/api/v1/brokers/exness/submissions"},
 		{"GET", "/api/v1/brokers/exness/submissions"},
 		{"POST", "/api/v1/brokers/submissions/00000000-0000-0000-0000-00000000e001/approve"},
@@ -244,6 +247,10 @@ func TestAdminRoutesRequireAdmin(t *testing.T) {
 		}
 	}
 
+	resp := testRequest(app, adminRequest(t, "GET", "/api/v1/brokers/exness/partners", nil, testKeys.AdminToken(t)))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("admin partners: %d", resp.StatusCode)
+	}
 	// An admin passes auth and reaches CSV validation (no form data -> 400).
 	if resp := testRequest(app, adminRequest(t, "POST", "/api/v1/brokers/reports/csv", nil, testKeys.AdminToken(t))); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("admin csv: status %d, want 400", resp.StatusCode)
