@@ -1,0 +1,38 @@
+name: Seed Demo Tree
+
+# Runs scripts/seed_demo_tree.py against the live broker site. Only by hand, only from main.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'tree: two F0s with their F1s and F2s. trades: a few closed trades for every F2, after the rates are set.'
+        type: choice
+        options: [tree, trades]
+        default: tree
+
+concurrency:
+  group: seed-demo-tree
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  seed:
+    name: Seed
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run the script
+        env:
+          ACTION: ${{ inputs.action }}
+          SIM_ADMIN_TOKEN: ${{ secrets.SIM_ADMIN_TOKEN }}
+          DEMO_F0_EMAILS: ${{ secrets.DEMO_F0_EMAILS }}
+        run: python3 scripts/seed_demo_tree.py "$ACTION"

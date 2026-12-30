@@ -244,23 +244,14 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	if _, err := b.state.UpsertClient(client); err != nil {
 		return nil, err
 	}
-	var moved []Client
 	if req.Tier != "" {
 		var err error
-		if moved, err = b.state.PlaceClient(client.ClientID, req.Tier, req.ParentClientID, b.now()); err != nil {
+		if client, _, err = b.state.PlaceClient(client.ClientID, req.Tier, req.ParentClientID, b.now()); err != nil {
 			return nil, err
 		}
 	}
-	if len(moved) == 0 {
-		moved = []Client{client}
-	}
 
-	events := b.clientEvents(moved)
-	for _, c := range moved {
-		if c.ClientID == client.ClientID {
-			client = c
-		}
-	}
+	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, client.upsert())}
 	out := map[string]any{"client": client.masked()}
 	if req.OpenAccount != "" {
 		acc, err := b.state.OpenAccount(client.ClientID, brokerv1.PlatformMT5, strings.ToUpper(req.OpenAccount))
@@ -274,14 +265,6 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 		out["webhook"] = b.push(ctx, events)
 	}
 	return out, nil
-}
-
-func (b *Broker) clientEvents(clients []Client) []brokerv1.WebhookEvent {
-	events := make([]brokerv1.WebhookEvent, len(clients))
-	for i, c := range clients {
-		events[i] = b.event(brokerv1.EventClientUpsert, c.upsert())
-	}
-	return events
 }
 
 type accountRequest struct {
@@ -673,7 +656,7 @@ func (b *Broker) pushAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": len(events), "webhooks": results})
 }
 
-// seedPeople is the spec's example, each with a USD account: sim-minh is the F0, sim-lan an F1 under him, sim-hung and
+// seedPeople is the spec's example, each with a USD account: sim-minh is an F0, sim-lan an F1 under him, sim-hung and
 // sim-mai are F2 under her.
 var seedPeople = []clientRequest{
 	{ClientID: "sim-minh", Email: "minh@example.com", Name: "Minh", IsPartner: true, PartnerCode: "P-MINH", Tier: brokerv1.TierF0, OpenAccount: "USD"},
@@ -722,10 +705,9 @@ func (b *Broker) seed(w http.ResponseWriter, r *http.Request) {
 				_, err = b.state.UpsertClient(*old)
 			}
 			if err == nil && old.Tier == "" {
-				var moved []Client
-				moved, err = b.state.PlaceClient(p.ClientID, p.Tier, p.ParentClientID, b.now())
-				if len(moved) > 0 {
-					b.push(withSource(r.Context(), "seed"), b.clientEvents(moved))
+				var c Client
+				if c, _, err = b.state.PlaceClient(p.ClientID, p.Tier, p.ParentClientID, b.now()); err == nil {
+					b.push(withSource(r.Context(), "seed"), []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, c.upsert())})
 				}
 			}
 			if err != nil {

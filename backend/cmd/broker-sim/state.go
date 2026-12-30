@@ -161,40 +161,28 @@ func (s *State) UpsertClient(c Client) (*Client, error) {
 	return &cp, s.save()
 }
 
-// PlaceClient puts a client into the rebate tree from now on and returns every client that moved, none when nothing
-// changed. There is one F0: a new one takes over the F1s of the old one, who becomes a customer without an agent.
-func (s *State) PlaceClient(id, tier, parent string, now time.Time) ([]Client, error) {
+// PlaceClient puts a client into the rebate tree from now on; moved is false when he stands there already. There can be any
+// number of F0s. One who still has F1s stays an F0: Zentrix would refuse the report.
+func (s *State) PlaceClient(id, tier, parent string, now time.Time) (c Client, moved bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.Clients[id]
+	stored, ok := s.Clients[id]
 	if !ok {
-		return nil, fmt.Errorf("unknown client %q", id)
+		return Client{}, false, fmt.Errorf("unknown client %q", id)
 	}
-	if c.Tier == tier && c.ParentClientID == parent {
-		return nil, nil
+	if stored.Tier == tier && stored.ParentClientID == parent {
+		return *stored, false, nil
 	}
-	since := now.UTC()
-	var moved []Client
-	move := func(c *Client, tier, parent string) {
-		c.Tier, c.ParentClientID, c.TierSince = tier, parent, &since
-		moved = append(moved, *c)
-	}
-	if tier == brokerv1.TierF0 {
-		for _, old := range s.Clients {
-			if old == c || old.Tier != brokerv1.TierF0 {
-				continue
+	if stored.Tier == brokerv1.TierF0 && tier != brokerv1.TierF0 {
+		for _, agent := range s.Clients {
+			if agent.Tier == brokerv1.TierF1 && agent.ParentClientID == id {
+				return Client{}, false, fmt.Errorf("%s still has F1s; give them another F0 first", id)
 			}
-			for _, agent := range s.Clients {
-				if agent != c && agent.Tier == brokerv1.TierF1 && agent.ParentClientID == old.ClientID {
-					move(agent, brokerv1.TierF1, id)
-				}
-			}
-			move(old, brokerv1.TierF2, "")
 		}
 	}
-	move(c, tier, parent)
-	sort.Slice(moved, func(i, j int) bool { return moved[i].ClientID < moved[j].ClientID })
-	return moved, s.save()
+	since := now.UTC()
+	stored.Tier, stored.ParentClientID, stored.TierSince = tier, parent, &since
+	return *stored, true, s.save()
 }
 
 func (s *State) Client(id string) (*Client, bool) {

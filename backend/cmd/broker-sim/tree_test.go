@@ -85,20 +85,42 @@ func TestTreeTravelsByWebhookPushAllAndStatement(t *testing.T) {
 	}
 }
 
-func TestNewF0TakesOverTheOldOnesAgents(t *testing.T) {
+func TestF0sStandSideBySide(t *testing.T) {
 	h := newHarness(t)
 	h.post(t, "/sim/seed", nil)
 	h.post(t, "/sim/clients", map[string]any{"client_id": "sim-an", "email": "an@sim.local", "tier": "F0"})
-	got := map[string]string{}
-	for id, c := range h.lastClients(t) {
-		got[id] = placeOf(c)
+	sent := h.lastClients(t)
+	if c := sent["sim-an"]; len(sent) != 1 || placeOf(c) != "F0/" || c.Name != "" {
+		t.Fatalf("sent %+v", sent) // the inbox of a client without a name is not his name
 	}
-	if want := map[string]string{"sim-an": "F0/", "sim-minh": "F2/", "sim-lan": "F1/sim-an"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("sent %v, want %v", got, want)
+	if got := placeOf(h.today(t)["sim-minh"]) + " " + placeOf(h.today(t)["sim-lan"]); got != "F0/ F1/sim-minh" {
+		t.Fatalf("the first F0's tree became %s", got)
 	}
-	if c := h.lastClients(t)["sim-an"]; c.Name != "" {
-		t.Fatalf("the inbox of a client without a name was sent as his name: %q", c.Name)
+
+	// He cannot step down before his F1 has another F0.
+	down := map[string]any{"client_id": "sim-minh", "email": "minh@example.com", "tier": "F1", "parent_client_id": "sim-an"}
+	if status := h.status(t, "/sim/clients", down); status != http.StatusBadRequest {
+		t.Fatalf("an F0 with F1s stepped down: %d", status)
 	}
+	h.post(t, "/sim/clients", map[string]any{"client_id": "sim-lan", "email": "lan@example.com", "tier": "F1", "parent_client_id": "sim-an"})
+	h.post(t, "/sim/clients", down)
+	if got := placeOf(h.today(t)["sim-minh"]); got != "F1/sim-an" {
+		t.Fatalf("after his F1 left he is %s", got)
+	}
+}
+
+func (h *harness) status(t *testing.T, path string, body any) int {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(h.sim.URL+path, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 func TestSimRefusesInvalidPlaces(t *testing.T) {
@@ -110,14 +132,8 @@ func TestSimRefusesInvalidPlaces(t *testing.T) {
 		{"tier": "F2", "parent_client_id": "sim-hung"}, {"parent_client_id": "sim-minh"},
 	} {
 		place["client_id"], place["email"], place["name"] = "sim-hung", "hung@example.com", "changed"
-		raw, _ := json.Marshal(place)
-		resp, err := http.Post(h.sim.URL+"/sim/clients", "application/json", bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%v: status %d", place, resp.StatusCode)
+		if status := h.status(t, "/sim/clients", place); status != http.StatusBadRequest {
+			t.Errorf("%v: status %d", place, status)
 		}
 	}
 	if c, _ := h.state.Client("sim-hung"); c.Name == "changed" || c.ParentClientID != "sim-lan" || len(h.received) != sent {
