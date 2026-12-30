@@ -505,7 +505,7 @@ func (p *Processor) tradeMessage(tenantID uuid.UUID, acc *entity.TradingAccount,
 		Type:          contracts.RebateEventTrade,
 		TenantID:      tenantID,
 		Trade: &contracts.TradeClosed{
-			TenantUserID:     acc.TenantUserID, // nil: no member yet, the F0 keeps 100%
+			TenantUserID:     acc.TenantUserID, // nil: no member yet, the trade waits for his place
 			TradingAccountID: acc.ID,
 			AccountNumber:    acc.AccountNumber,
 			Ticket:           t.Ticket,

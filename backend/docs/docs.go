@@ -825,7 +825,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "parent_client_id": {
-                    "description": "ParentClientID is the F0 of an F1, or the F1 of an F2 (empty: a customer without an agent).",
+                    "description": "ParentClientID is the F0 of an F1, or the F1 or F0 of an F2 (empty: nobody's client yet, his trades wait).",
                     "type": "string"
                 },
                 "partner_code": {

@@ -31,6 +31,8 @@ export const UserPicker: React.FC<Props> = (p) => {
     (c) => !term || [c.name, c.client_id, c.email].some((v) => v.toLowerCase().includes(term)),
   );
 
+  const nameOf = (id: string) => p.clients?.find((c) => c.client_id === id)?.name ?? id;
+
   let grid: React.ReactNode;
   if (p.clients === null) {
     grid = (
@@ -84,8 +86,8 @@ export const UserPicker: React.FC<Props> = (p) => {
                   {(c.tier || c.is_partner || !c.email_verified) && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {c.tier && (
-                        <span className="inline-flex h-5 items-center rounded-full bg-surface-2 px-2 text-xs font-medium">
-                          {c.parent_client_id ? `${c.tier} · dưới ${c.parent_client_id}` : c.tier}
+                        <span className="inline-flex h-5 items-center rounded-full bg-surface-2 px-2 text-xs font-medium" title={c.parent_client_id}>
+                          {c.parent_client_id ? `${c.tier} · dưới ${nameOf(c.parent_client_id)}` : c.tier}
                         </span>
                       )}
                       {c.is_partner && (

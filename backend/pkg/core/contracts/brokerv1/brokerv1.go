@@ -79,7 +79,7 @@ type ClientUpsert struct {
 	Name string `json:"name,omitempty"`
 	// Tier is F0, F1 or F2; empty means the line says nothing about the tree.
 	Tier string `json:"tier,omitempty"`
-	// ParentClientID is the F0 of an F1, or the F1 of an F2 (empty: a customer without an agent).
+	// ParentClientID is the F0 of an F1, or the F1 or F0 of an F2 (empty: nobody's client yet, his trades wait).
 	ParentClientID string `json:"parent_client_id,omitempty"`
 	// TierSince is when the position started; default: when the line was reported.
 	TierSince *time.Time `json:"tier_since,omitempty"`
