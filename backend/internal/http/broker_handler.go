@@ -99,7 +99,7 @@ func (h *BrokerHandler) ListBrokers(c echo.Context) error {
 
 // UploadCSVReport handles POST /api/v1/brokers/reports/csv
 // @Summary Upload Broker CSV Report
-// @Description SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).
+// @Description SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (USD when empty, required for an account Zentrix does not know yet).
 // @Tags Brokers
 // @Accept mpfd
 // @Produce json

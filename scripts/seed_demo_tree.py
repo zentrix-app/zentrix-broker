@@ -42,9 +42,9 @@ def main():
         body = {"client_id": client_id, "email": email, "name": name, "tier": tier, "parent_client_id": parent}
         if not account_of(client_id):
             body["open_account"] = "USD"
-        status = call("POST", "/sim/clients", body)["webhook"]["status"]
-        print(f"{tier} {name}: Zentrix answered {status}")
-        if status != 200:
+        webhook = call("POST", "/sim/clients", body)["webhook"]
+        print(f"{tier} {name}: Zentrix answered {webhook['status']}")
+        if not webhook["delivered"]:
             sys.exit("Zentrix did not take the client; run this again once it does")
 
     for number, (email, branches) in enumerate(zip(emails, PEOPLE), start=1):

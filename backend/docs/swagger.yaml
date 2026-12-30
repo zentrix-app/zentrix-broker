@@ -45,8 +45,8 @@ definitions:
         description: Name is shown until the client signs in to Zentrix.
         type: string
       parent_client_id:
-        description: 'ParentClientID is the F0 of an F1, or the F1 of an F2 (empty:
-          a customer without an agent).'
+        description: 'ParentClientID is the F0 of an F1, or the F1 or F0 of an F2
+          (empty: nobody''s client yet, his trades wait).'
         type: string
       partner_code:
         type: string
@@ -532,7 +532,8 @@ paths:
       - multipart/form-data
       description: 'SUPER_ADMIN only: the file credits member balances. Upload of
         a trade report. Required columns: account, ticket, symbol, lots, close_time
-        (UTC), rebate; optional currency (default USD).'
+        (UTC), rebate; optional currency (USD when empty, required for an account
+        Zentrix does not know yet).'
       parameters:
       - default: 00000000-0000-0000-0000-000000000001
         description: Tenant UUID

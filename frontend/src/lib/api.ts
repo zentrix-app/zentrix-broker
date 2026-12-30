@@ -82,7 +82,7 @@ export const api = {
     postJSON<{ position: Position }>('/sim/positions', data),
 
   closePosition: (ticket: string, dropWebhook: boolean) =>
-    postJSON<{ trade: Trade; webhook?: PushResult }>(`/sim/positions/${ticket}/close`, { drop_webhook: dropWebhook }),
+    postJSON<{ trade: Trade }>(`/sim/positions/${ticket}/close`, { drop_webhook: dropWebhook }),
 
   setBot: (accountNumber: string, settings: BotSettings) =>
     request<{ bot: BotConfig }>(`/sim/accounts/${encodeURIComponent(accountNumber)}/bot`, {
@@ -184,23 +184,7 @@ export const api = {
     return res.json();
   },
 
-  async createClawback(data: {
-    ticket: string;
-    amount: string;
-    reason?: string;
-    statement_date?: string;
-  }): Promise<any> {
-    const res = await simFetch('/sim/clawbacks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to create clawback');
-    }
-    return res.json();
-  },
+  createClawback: (data: { ticket: string; amount: string; reason?: string; statement_date?: string }) => postJSON<unknown>('/sim/clawbacks', data),
 
   async pushAll(): Promise<{ events: number; webhooks: PushResult[] }> {
     const res = await simFetch('/sim/push-all', { method: 'POST' });

@@ -96,6 +96,17 @@ func closeSource(reason string) string {
 	}
 }
 
+// subject is what a webhook event is about.
+type subject struct {
+	Ticket   string `json:"ticket"`
+	ClientID string `json:"client_id"`
+}
+
+func subjectOf(e brokerv1.WebhookEvent) (s subject) {
+	_ = json.Unmarshal(e.Data, &s)
+	return s
+}
+
 // describe lists event types and trade tickets of a batch.
 func describe(events []brokerv1.WebhookEvent) (types, tickets []string) {
 	seen := map[string]bool{}
@@ -105,12 +116,7 @@ func describe(events []brokerv1.WebhookEvent) (types, tickets []string) {
 			types = append(types, e.EventType)
 		}
 		if e.EventType == brokerv1.EventTradeClosed {
-			var t struct {
-				Ticket string `json:"ticket"`
-			}
-			if json.Unmarshal(e.Data, &t) == nil && t.Ticket != "" {
-				tickets = append(tickets, t.Ticket)
-			}
+			tickets = append(tickets, subjectOf(e).Ticket)
 		}
 	}
 	return types, tickets

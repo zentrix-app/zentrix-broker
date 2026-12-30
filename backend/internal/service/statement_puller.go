@@ -115,8 +115,8 @@ func withoutURL(err error) error {
 	}
 }
 
-// StatementPuller pulls each recent day still missing a processed statement after PullHourUTC, and a PARTIAL day once
-// more every UTC day; re-pulls are idempotent.
+// StatementPuller pulls each recent day still missing a statement processed after that day, from PullHourUTC on, and a
+// PARTIAL day once more every UTC day; re-pulls are idempotent.
 type StatementPuller struct {
 	Sources     StatementSources
 	Fetcher     Fetcher

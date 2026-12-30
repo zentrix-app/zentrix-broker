@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -33,6 +34,7 @@ type Broker struct {
 	now            func() time.Time
 	market         *Market
 	log            *deliveryLog
+	sending        sync.Mutex      // one webhook at a time, so events arrive in the order they are sent
 	vault          *vaultClient    // nil unless SIM_PAYOUT_* is set
 	adminToken     string          // opens /sim/*; empty closes it
 	openControls   bool            // local machine only: /sim/* needs no token
@@ -127,10 +129,82 @@ type PushResult struct {
 	Status   int             `json:"status"`
 	Response json.RawMessage `json:"response,omitempty"`
 	Error    string          `json:"error,omitempty"`
+	// Delivered is true when Zentrix took every event of the caller; a 200 also answers events it refused.
+	Delivered bool `json:"delivered"`
+
+	refused map[string]string // reason by event id
 }
 
-// push signs and sends events as one webhook.
+// problem is why Zentrix did not take an event, empty when it did.
+func (r PushResult) problem(eventID string) string {
+	switch {
+	case r.Status == http.StatusOK && r.Response != nil: // anything but JSON is not Zentrix answering
+		return r.refused[eventID]
+	case r.Status != 0:
+		return fmt.Sprintf("HTTP %d", r.Status)
+	default:
+		return r.Error
+	}
+}
+
+// push sends events to Zentrix behind the newest version of every client it has yet to take, and stores what became of them.
 func (b *Broker) push(ctx context.Context, events []brokerv1.WebhookEvent) PushResult {
+	b.sending.Lock()
+	defer b.sending.Unlock()
+	return b.deliver(ctx, events)
+}
+
+// deliver is push with sending held.
+func (b *Broker) deliver(ctx context.Context, events []brokerv1.WebhookEvent) PushResult {
+	own := map[string]int{}
+	for i, e := range events {
+		if e.EventType == brokerv1.EventClientUpsert {
+			own[subjectOf(e).ClientID] = i
+		}
+	}
+	clients, versions := b.state.UndeliveredClients()
+	var first []brokerv1.WebhookEvent
+	for _, c := range clients {
+		event := b.event(brokerv1.EventClientUpsert, c)
+		if i, ok := own[c.ClientID]; ok {
+			events[i] = event
+		} else {
+			first = append(first, event)
+		}
+	}
+	for len(first) > 0 && len(first)+len(events) > brokerv1.MaxWebhookEvents {
+		n := min(len(first), brokerv1.MaxWebhookEvents)
+		res := b.sendWebhook(ctx, first[:n])
+		b.recordDelivery(first[:n], versions, res)
+		if res.Status != http.StatusOK {
+			b.recordDelivery(events, versions, res) // trades must not overtake the clients
+			return res
+		}
+		first = first[n:]
+	}
+
+	all := append(first, events...)
+	res := b.sendWebhook(ctx, all)
+	b.recordDelivery(all, versions, res)
+	res.Delivered = true
+	for _, e := range events {
+		if problem := res.problem(e.EventID); problem != "" {
+			res.Delivered, res.Error = false, cmp.Or(res.Error, problem)
+			break
+		}
+	}
+	return res
+}
+
+func (b *Broker) recordDelivery(events []brokerv1.WebhookEvent, versions map[string]int64, res PushResult) {
+	if err := b.state.RecordDelivery(events, versions, res.problem); err != nil {
+		log.Printf("webhook outcome not saved: %v", err)
+	}
+}
+
+// sendWebhook signs, sends and logs one webhook.
+func (b *Broker) sendWebhook(ctx context.Context, events []brokerv1.WebhookEvent) PushResult {
+	ctx = context.WithoutCancel(ctx) // a closed browser tab must not cut it off
 	body, err := json.Marshal(brokerv1.WebhookEnvelope{SchemaVersion: brokerv1.SchemaVersion, Events: events})
 	if err != nil {
 		return PushResult{Error: err.Error()}
@@ -146,9 +220,12 @@ func (b *Broker) push(ctx context.Context, events []brokerv1.WebhookEvent) PushR
 	res := b.send(ctx, target, body, ts, sig)
 	d.DurationMS = time.Since(started).Milliseconds()
 	d.Status, d.Response, d.Error = res.Status, res.Response, res.Error
-	d.Outcome = DeliveryFailed
-	if res.Status == http.StatusOK {
-		d.Outcome = DeliveryOK
+	d.Outcome = DeliveryOK
+	for _, e := range events {
+		if problem := res.problem(e.EventID); problem != "" {
+			d.Outcome, d.Error = DeliveryFailed, cmp.Or(d.Error, problem)
+			break
+		}
 	}
 	b.deliveries().add(d)
 	return res
@@ -172,6 +249,19 @@ func (b *Broker) send(ctx context.Context, target string, body []byte, ts, sig s
 	res := PushResult{Status: resp.StatusCode}
 	if json.Valid(raw) {
 		res.Response = raw
+		var answer struct {
+			Data struct {
+				Errors []struct {
+					Ref    string `json:"ref"`
+					Reason string `json:"reason"`
+				} `json:"errors"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(raw, &answer) // an answer of another shape refuses nothing by name
+		res.refused = make(map[string]string, len(answer.Data.Errors))
+		for _, e := range answer.Data.Errors {
+			res.refused[e.Ref] = cmp.Or(e.Reason, "refused")
+		}
 	} else {
 		res.Error = string(raw)
 	}
@@ -236,9 +326,6 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 		}
 		client = *old
 		email = old.Email
-	}
-	if owner, taken := b.state.ClientByEmail(email); taken && owner.ClientID != req.ClientID {
-		return nil, fmt.Errorf("email is already used by another client")
 	}
 	client.ClientID, client.Email, client.IsPartner, client.PartnerCode = req.ClientID, email, req.IsPartner, req.PartnerCode
 	client.EmailVerified = req.EmailVerified == nil || *req.EmailVerified
@@ -343,11 +430,7 @@ func (b *Broker) createTrades(w http.ResponseWriter, r *http.Request) {
 		for _, t := range trades {
 			events = append(events, b.event(brokerv1.EventTradeClosed, t.TradeLine))
 		}
-		res := b.push(withSource(r.Context(), "trades"), events)
-		for _, t := range trades {
-			b.recordPush(t.Ticket, res)
-		}
-		out["webhook"] = res
+		out["webhook"] = b.push(withSource(r.Context(), "trades"), events)
 	} else {
 		events := make([]brokerv1.WebhookEvent, 0, len(trades))
 		for _, t := range trades {
@@ -357,19 +440,6 @@ func (b *Broker) createTrades(w http.ResponseWriter, r *http.Request) {
 		b.recordDropped(r.Context(), events)
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// recordPush stores the webhook outcome on the trade.
-func (b *Broker) recordPush(ticket string, res PushResult) {
-	if res.Status == http.StatusOK {
-		_ = b.state.SetWebhookStatus(ticket, WebhookDelivered, "")
-		return
-	}
-	msg := res.Error
-	if res.Status != 0 {
-		msg = fmt.Sprintf("HTTP %d", res.Status)
-	}
-	_ = b.state.SetWebhookStatus(ticket, WebhookFailed, msg)
 }
 
 // --- terminal ---
@@ -425,20 +495,20 @@ func (b *Broker) closePositionHandler(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	trade, res, err := b.closePosition(r.Context(), r.PathValue("ticket"), CloseManual, req.DropWebhook)
+	trade, err := b.closePosition(r.Context(), r.PathValue("ticket"), CloseManual, req.DropWebhook)
 	if err != nil {
 		writeTradingError(w, err)
 		return
 	}
-	out := map[string]any{"trade": trade}
-	if res != nil {
-		out["webhook"] = res
+	if !req.DropWebhook {
+		b.sendTrades(r.Context())
+		trade, _ = b.state.Trade(trade.Ticket)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"trade": trade})
 }
 
-// closePosition books the trade, then pushes its webhook unless drop is set.
-func (b *Broker) closePosition(ctx context.Context, ticket, reason string, drop bool) (*Trade, *PushResult, error) {
+// closePosition books the trade. Its webhook waits for sendTrades, or is never sent when drop is set.
+func (b *Broker) closePosition(ctx context.Context, ticket, reason string, drop bool) (*Trade, error) {
 	var symbol string
 	for _, p := range b.state.OpenPositions() {
 		if p.Ticket == ticket {
@@ -446,24 +516,51 @@ func (b *Broker) closePosition(ctx context.Context, ticket, reason string, drop 
 		}
 	}
 	q, _ := b.market.Quote(symbol)
-	trade, err := b.state.ClosePosition(ticket, q, reason, rebatePerLotUSD, b.now())
-	if err != nil {
-		return nil, nil, err
-	}
-	ctx = withSource(ctx, closeSource(reason))
-	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventTradeClosed, trade.TradeLine)}
+	webhook := WebhookPending
 	if drop {
-		_ = b.state.SetWebhookStatus(trade.Ticket, WebhookDropped, "")
-		trade.WebhookStatus = WebhookDropped
-		b.recordDropped(ctx, events)
-		return trade, nil, nil
+		webhook = WebhookDropped
 	}
-	res := b.push(ctx, events)
-	b.recordPush(trade.Ticket, res)
-	if t, ok := b.state.Trade(trade.Ticket); ok {
-		trade = t
+	trade, err := b.state.ClosePosition(ticket, q, reason, webhook, rebatePerLotUSD, b.now())
+	if err != nil {
+		return nil, err
 	}
-	return trade, &res, nil
+	if drop {
+		b.recordDropped(withSource(ctx, closeSource(reason)), []brokerv1.WebhookEvent{b.event(brokerv1.EventTradeClosed, trade.TradeLine)})
+	}
+	return trade, nil
+}
+
+// sendTrades sends the closed trades that wait for their webhook as one webhook, in the order they were closed.
+func (b *Broker) sendTrades(ctx context.Context) {
+	b.sending.Lock()
+	defer b.sending.Unlock()
+	trades := b.state.PendingTrades(brokerv1.MaxWebhookEvents)
+	if len(trades) == 0 {
+		return
+	}
+	source := closeSource(trades[0].CloseReason)
+	events := make([]brokerv1.WebhookEvent, len(trades))
+	for i, t := range trades {
+		events[i] = b.event(brokerv1.EventTradeClosed, t.TradeLine)
+		if closeSource(t.CloseReason) != source {
+			source = "close"
+		}
+	}
+	b.deliver(withSource(ctx, source), events)
+}
+
+// sendWaitingTrades runs apart from the price loop, which a slow Zentrix must not stop.
+func (b *Broker) sendWaitingTrades(ctx context.Context) {
+	t := time.NewTicker(marketStep)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			b.sendTrades(ctx)
+		}
+	}
 }
 
 func (b *Broker) resendTrade(w http.ResponseWriter, r *http.Request) {
@@ -473,13 +570,13 @@ func (b *Broker) resendTrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := b.push(withSource(r.Context(), "resend"), []brokerv1.WebhookEvent{b.event(brokerv1.EventTradeClosed, trade.TradeLine)})
-	b.recordPush(trade.Ticket, res)
 	trade, _ = b.state.Trade(trade.Ticket)
 	writeJSON(w, http.StatusOK, map[string]any{"trade": trade, "webhook": res})
 }
 
 // Run steps the market, closes positions whose SL or TP was hit and runs auto-trade bots.
 func (b *Broker) Run(ctx context.Context) {
+	go b.sendWaitingTrades(ctx)
 	t := time.NewTicker(marketStep)
 	defer t.Stop()
 	for {
@@ -518,7 +615,7 @@ func (b *Broker) checkStops(ctx context.Context) {
 		default:
 			continue
 		}
-		if _, _, err := b.closePosition(ctx, p.Ticket, reason, false); err != nil {
+		if _, err := b.closePosition(ctx, p.Ticket, reason, false); err != nil {
 			log.Printf("auto-close %s (%s): %v", p.Ticket, reason, err)
 		}
 	}
@@ -615,7 +712,7 @@ func (b *Broker) createClawback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown ticket"})
 		return
 	}
-	amount := trade.RebateAmount
+	amount := trade.RebateAmount.Sub(b.state.Recalled(req.Ticket))
 	if req.Amount != "" {
 		v, err := decimal.NewFromString(req.Amount)
 		if err != nil {
@@ -627,8 +724,15 @@ func (b *Broker) createClawback(w http.ResponseWriter, r *http.Request) {
 	if req.Reason == "" {
 		req.Reason = "SCALPING"
 	}
-	if req.StatementDate == "" {
-		req.StatementDate = b.now().UTC().Format(time.DateOnly)
+	today := b.now().UTC().Format(time.DateOnly)
+	req.StatementDate = cmp.Or(req.StatementDate, today)
+	if _, err := time.Parse(time.DateOnly, req.StatementDate); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "statement_date must be a date as YYYY-MM-DD", "code": "INVALID_DATE"})
+		return
+	}
+	if req.StatementDate < today {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "statement_date must not be before today (UTC): Zentrix has read that statement", "code": "PAST_DATE"})
+		return
 	}
 	cb, err := b.state.AddClawback(req.Ticket, amount, strings.ToUpper(req.Reason), req.StatementDate)
 	if err != nil {

@@ -161,12 +161,14 @@ export const OrderTicket: React.FC<Props> = ({ account, symbol, quote, disabled,
             {quote ? `${fmt(pipValue(symbol, lotNum, ask, cur))} ${cur}` : '—'}
           </dd>
         </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-muted">Rebate dự kiến</dt>
-          <dd className="num font-medium">
-            {`${fmt(expectedRebate(lotNum, cur))} ${cur}`}
-          </dd>
-        </div>
+        {IS_OPERATOR && (
+          <div className="flex justify-between gap-3">
+            <dt className="text-muted">Rebate dự kiến</dt>
+            <dd className="num font-medium">
+              {`${fmt(expectedRebate(lotNum, cur))} ${cur}`}
+            </dd>
+          </div>
+        )}
       </dl>
       {IS_OPERATOR && (
         <label className="mt-4 flex cursor-pointer items-start gap-2.5 border-t border-line pt-3">

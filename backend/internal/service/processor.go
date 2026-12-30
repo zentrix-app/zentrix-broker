@@ -22,6 +22,7 @@ var (
 	ErrAccountOwnerConflict = errors.New("account already belongs to another client")
 	ErrAccountTypeChange    = errors.New("account type/currency differs from what was reported before")
 	ErrUnknownAccount       = errors.New("account is unknown (no trade or ACCOUNT_UPSERT for it yet)")
+	ErrCurrencyMissing      = errors.New("currency is required: the account is unknown, so it could be USD or USC")
 	ErrInvalidEnvelope      = errors.New("invalid envelope")
 )
 
@@ -45,7 +46,7 @@ type Store interface {
 	FindMembershipByClient(ctx context.Context, tenantID uuid.UUID, clientID string) (*uuid.UUID, error)
 	RecordStatement(ctx context.Context, rec *entity.StatementRecord) error
 	// StatementHistory returns the tenant's earliest statement_date ("" if none) and the dates since from that need no
-	// pull: PROCESSED ones, and PARTIAL ones already tried since today.
+	// pull: those PROCESSED after their day was over, and PARTIAL ones already tried since today.
 	StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error)
 
 	// IngestReady is false until migration 000029; the methods below need it.
@@ -229,15 +230,15 @@ func (b *batch) webhookEvent(ctx context.Context, ev entity.WebhookEvent) error 
 // clawbacks, so a clawback finds the account the same statement just reported. Every write commits in one
 // transaction with the statement record and hooks, or not at all.
 func (p *Processor) ProcessStatement(ctx context.Context, tenantID uuid.UUID, st *entity.Statement, source string, hooks ...CommitHook) (*Result, error) {
-	return p.processStatement(ctx, tenantID, st, source, nil, hooks)
+	return p.processStatement(ctx, tenantID, st, source, p.now(), nil, hooks)
 }
 
 // processStatement runs claim, when set, first in the transaction; its error ends the call without a FAILED record.
-func (p *Processor) processStatement(ctx context.Context, tenantID uuid.UUID, st *entity.Statement, source string, claim func(context.Context) error, hooks []CommitHook) (*Result, error) {
+func (p *Processor) processStatement(ctx context.Context, tenantID uuid.UUID, st *entity.Statement, source string, receivedAt time.Time, claim func(context.Context) error, hooks []CommitHook) (*Result, error) {
 	rec := &entity.StatementRecord{
 		ID: uuid.New(), TenantID: tenantID, StatementDate: st.StatementDate, Source: source,
 		LinesTotal: len(st.Clients) + len(st.Accounts) + len(st.Trades) + len(st.Clawbacks),
-		ReceivedAt: p.now().UTC(),
+		ReceivedAt: receivedAt.UTC(),
 	}
 	if err := st.ValidateHeader(); err != nil {
 		p.recordFailure(ctx, rec, err.Error(), err)

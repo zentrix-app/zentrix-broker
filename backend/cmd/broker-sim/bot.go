@@ -164,19 +164,19 @@ func (b *Broker) putBot(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	b.saveBot(w, r.PathValue("number"), req)
-}
-
-func (b *Broker) saveBot(w http.ResponseWriter, number string, req botRequest) {
-	cfg, err := b.state.SetBot(number, BotConfig{
-		Enabled: req.Enabled, IntervalSec: req.IntervalSec, HoldSec: req.HoldSec, MinLots: req.MinLots,
-		MaxLots: req.MaxLots, Symbols: req.Symbols, MaxOpen: req.MaxOpen, DropRate: req.DropRate,
-	}, b.now())
+	cfg, err := b.saveBot(r.PathValue("number"), req)
 	if err != nil {
 		writeTradingError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bot": cfg})
+}
+
+func (b *Broker) saveBot(number string, req botRequest) (BotConfig, error) {
+	return b.state.SetBot(number, BotConfig{
+		Enabled: req.Enabled, IntervalSec: req.IntervalSec, HoldSec: req.HoldSec, MinLots: req.MinLots,
+		MaxLots: req.MaxLots, Symbols: req.Symbols, MaxOpen: req.MaxOpen, DropRate: req.DropRate,
+	}, b.now())
 }
 
 // --- tick ---
@@ -190,7 +190,7 @@ func (b *Broker) runBots(ctx context.Context) {
 		}
 		cfg := b.state.Bot(p.AccountNumber)
 		drop := cfg.DropRate > 0 && rand.IntN(100) < cfg.DropRate
-		trade, _, err := b.closePosition(ctx, p.Ticket, CloseBot, drop)
+		trade, err := b.closePosition(ctx, p.Ticket, CloseBot, drop)
 		if err != nil {
 			log.Printf("bot close %s: %v", p.Ticket, err)
 			continue

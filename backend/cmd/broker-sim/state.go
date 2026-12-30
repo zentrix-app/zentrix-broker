@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -34,6 +35,7 @@ type Client struct {
 // Webhook delivery outcomes of a closed trade.
 const (
 	WebhookDelivered = "DELIVERED"
+	WebhookPending   = "PENDING" // waits for sendTrades, also across a restart
 	WebhookDropped   = "DROPPED" // not sent on purpose; the daily statement makes up for it
 	WebhookFailed    = "FAILED"
 )
@@ -106,6 +108,8 @@ type State struct {
 	Payouts     []*Payout                          `json:"payouts,omitempty"`
 	NextPayout  int64                              `json:"next_payout,omitempty"`
 	Sessions    map[string]Session                 `json:"sessions,omitempty"`
+	// Undelivered counts the changes of each client since Zentrix last took him.
+	Undelivered map[string]int64 `json:"undelivered,omitempty"`
 }
 
 func LoadState(path string) (*State, error) {
@@ -153,12 +157,81 @@ func (s *State) save() error {
 	return os.Rename(tmp, s.path)
 }
 
+// UpsertClient refuses an email another client has: it receives the sign-in codes.
 func (s *State) UpsertClient(c Client) (*Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, other := range s.Clients {
+		if other.ClientID != c.ClientID && strings.EqualFold(other.Email, c.Email) {
+			return nil, errors.New("email is already used by another client")
+		}
+	}
 	cp := c
 	s.Clients[c.ClientID] = &cp
+	s.markUndelivered(c.ClientID)
 	return &cp, s.save()
+}
+
+// markUndelivered must be called with mu held, and the state saved after it.
+func (s *State) markUndelivered(clientID string) {
+	if s.Undelivered == nil {
+		s.Undelivered = map[string]int64{}
+	}
+	s.Undelivered[clientID]++
+}
+
+// UndeliveredClients returns the clients Zentrix has yet to take as they are now, with their count in Undelivered.
+func (s *State) UndeliveredClients() (clients []brokerv1.ClientUpsert, versions map[string]int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.Undelivered {
+		clients = append(clients, s.Clients[id].upsert())
+	}
+	slices.SortFunc(clients, func(x, y brokerv1.ClientUpsert) int { return strings.Compare(x.ClientID, y.ClientID) })
+	return clients, maps.Clone(s.Undelivered)
+}
+
+// RecordDelivery stores what became of sent events; problem is empty for one Zentrix took. A client who changed after
+// versions was read stays undelivered, and a trade that arrived once stays delivered.
+func (s *State) RecordDelivery(events []brokerv1.WebhookEvent, versions map[string]int64, problem func(eventID string) string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	trades := map[string]string{}
+	for _, e := range events {
+		subject, failure := subjectOf(e), problem(e.EventID)
+		switch {
+		case e.EventType == brokerv1.EventTradeClosed:
+			trades[subject.Ticket] = failure
+		case e.EventType == brokerv1.EventClientUpsert && failure == "" && s.Undelivered[subject.ClientID] == versions[subject.ClientID]:
+			delete(s.Undelivered, subject.ClientID)
+		}
+	}
+	if len(trades) > 0 {
+		for _, t := range s.Trades {
+			failure, sent := trades[t.Ticket]
+			switch {
+			case !sent || failure != "" && t.WebhookDelivered:
+			case failure != "":
+				t.WebhookStatus, t.WebhookError = WebhookFailed, failure
+			default:
+				t.WebhookStatus, t.WebhookError, t.WebhookDelivered = WebhookDelivered, "", true
+			}
+		}
+	}
+	return s.save()
+}
+
+// PendingTrades returns up to limit trades that wait for their webhook, in the order they were closed.
+func (s *State) PendingTrades(limit int) []Trade {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Trade
+	for _, t := range s.Trades {
+		if t.WebhookStatus == WebhookPending && len(out) < limit {
+			out = append(out, *t)
+		}
+	}
+	return out
 }
 
 // PlaceClient puts a client into the rebate tree from now on; moved is false when he stands there already. There can be any
@@ -178,6 +251,7 @@ func (s *State) PlaceClient(id, tier, parent string, now time.Time) (c Client, m
 	}
 	since := now.UTC()
 	stored.Tier, stored.ParentClientID, stored.TierSince = tier, parent, &since
+	s.markUndelivered(id)
 	return *stored, true, s.save()
 }
 
@@ -302,13 +376,36 @@ func (s *State) openAccount(clientID, platform, currency string, at time.Time) (
 	return &cp, nil
 }
 
-// MemberView is the part of the state a customer may see: himself, his accounts and what happened on them.
+// MemberView is the part of the state a customer may see: himself, his accounts and what happened on them. It has no
+// rebate and no clawback: those show what the F0 above him gets.
 type MemberView struct {
-	Clients   map[string]Client                 `json:"clients"`
-	Accounts  map[string]brokerv1.AccountUpsert `json:"accounts"`
-	Balances  map[string]decimal.Decimal        `json:"balances"`
-	Trades    []Trade                           `json:"trades"`
-	Clawbacks []Clawback                        `json:"clawbacks"`
+	Clients  map[string]Client                 `json:"clients"`
+	Accounts map[string]brokerv1.AccountUpsert `json:"accounts"`
+	Balances map[string]decimal.Decimal        `json:"balances"`
+	Trades   []MemberTrade                     `json:"trades"`
+}
+
+// MemberTrade is a closed trade as the customer who made it sees it.
+type MemberTrade struct {
+	Ticket        string           `json:"ticket"`
+	AccountNumber string           `json:"account_number"`
+	Symbol        string           `json:"symbol"`
+	Lots          decimal.Decimal  `json:"lots"`
+	OpenTime      *time.Time       `json:"open_time,omitempty"`
+	CloseTime     time.Time        `json:"close_time"`
+	Side          string           `json:"side,omitempty"`
+	OpenPrice     *decimal.Decimal `json:"open_price,omitempty"`
+	ClosePrice    *decimal.Decimal `json:"close_price,omitempty"`
+	Profit        *decimal.Decimal `json:"profit,omitempty"`
+	CloseReason   string           `json:"close_reason,omitempty"`
+	Bot           bool             `json:"bot,omitempty"`
+}
+
+func (t *Trade) forMember() MemberTrade {
+	return MemberTrade{
+		Ticket: t.Ticket, AccountNumber: t.AccountNumber, Symbol: t.Symbol, Lots: t.Lots, OpenTime: t.OpenTime, CloseTime: t.CloseTime,
+		Side: t.Side, OpenPrice: t.OpenPrice, ClosePrice: t.ClosePrice, Profit: t.Profit, CloseReason: t.CloseReason, Bot: t.Bot,
+	}
 }
 
 func (s *State) MemberView(c Client) MemberView {
@@ -317,7 +414,7 @@ func (s *State) MemberView(c Client) MemberView {
 	c.ParentClientID, c.TierSince = "", nil // who is above him is not his to read here
 	v := MemberView{
 		Clients: map[string]Client{c.ClientID: c}, Accounts: map[string]brokerv1.AccountUpsert{},
-		Balances: map[string]decimal.Decimal{}, Trades: []Trade{}, Clawbacks: []Clawback{},
+		Balances: map[string]decimal.Decimal{}, Trades: []MemberTrade{},
 	}
 	for n, a := range s.Accounts {
 		if a.ClientID == c.ClientID {
@@ -325,18 +422,11 @@ func (s *State) MemberView(c Client) MemberView {
 		}
 	}
 	for i := len(s.Trades) - 1; i >= 0 && len(v.Trades) < memberTrades; i-- {
-		t := *s.Trades[i]
-		if _, own := v.Accounts[t.AccountNumber]; own {
-			t.WebhookStatus, t.WebhookError, t.WebhookDelivered = "", "", false // between the broker and Zentrix
-			v.Trades = append(v.Trades, t)
+		if _, own := v.Accounts[s.Trades[i].AccountNumber]; own {
+			v.Trades = append(v.Trades, s.Trades[i].forMember())
 		}
 	}
 	slices.Reverse(v.Trades)
-	for _, cb := range s.Clawbacks {
-		if _, own := v.Accounts[cb.AccountNumber]; own {
-			v.Clawbacks = append(v.Clawbacks, *cb)
-		}
-	}
 	return v
 }
 
@@ -506,8 +596,8 @@ func (s *State) OpenPosition(req OrderRequest, quote func(string) (Quote, bool),
 }
 
 // ClosePosition closes ticket at q, books the P/L and records the trade with
-// its rebate (rebatePerLotUSD, x100 for cent accounts).
-func (s *State) ClosePosition(ticket string, q Quote, reason string, rebatePerLotUSD decimal.Decimal, now time.Time) (*Trade, error) {
+// its rebate (rebatePerLotUSD, x100 for cent accounts) and webhook status.
+func (s *State) ClosePosition(ticket string, q Quote, reason, webhook string, rebatePerLotUSD decimal.Decimal, now time.Time) (*Trade, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := -1
@@ -540,7 +630,7 @@ func (s *State) ClosePosition(ticket string, q Quote, reason string, rebatePerLo
 	if err := line.Validate(); err != nil {
 		return nil, err
 	}
-	tr := &Trade{TradeLine: line, Side: pos.Side, OpenPrice: &openPrice, ClosePrice: &price, Profit: &profit, CloseReason: reason, Bot: pos.Bot}
+	tr := &Trade{TradeLine: line, WebhookStatus: webhook, Side: pos.Side, OpenPrice: &openPrice, ClosePrice: &price, Profit: &profit, CloseReason: reason, Bot: pos.Bot}
 	s.Positions = append(s.Positions[:idx], s.Positions[idx+1:]...)
 	s.Balances[acc.AccountNumber] = s.balance(acc).Add(profit)
 	s.Trades = append(s.Trades, tr)
@@ -643,6 +733,24 @@ func (s *State) Trade(ticket string) (*Trade, bool) {
 	return nil, false
 }
 
+// Recalled is what the clawbacks of a trade add up to.
+func (s *State) Recalled(ticket string) decimal.Decimal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recalled(ticket)
+}
+
+// recalled must be called with mu held.
+func (s *State) recalled(ticket string) decimal.Decimal {
+	sum := decimal.Zero
+	for _, c := range s.Clawbacks {
+		if c.OriginalTicket == ticket {
+			sum = sum.Add(c.Amount)
+		}
+	}
+	return sum
+}
+
 // AddClawback records a recall of one trade on statementDate, refusing to
 // recall more than the trade paid (as the real broker would).
 func (s *State) AddClawback(ticket string, amount decimal.Decimal, reason, statementDate string) (*Clawback, error) {
@@ -657,17 +765,13 @@ func (s *State) AddClawback(ticket string, amount decimal.Decimal, reason, state
 	if orig == nil {
 		return nil, fmt.Errorf("unknown ticket %q", ticket)
 	}
-	recalled := decimal.Zero
 	for _, c := range s.Clawbacks {
-		if c.OriginalTicket == ticket {
-			if c.StatementDate == statementDate {
-				return nil, fmt.Errorf("ticket %s already has a clawback on the %s statement", ticket, statementDate)
-			}
-			recalled = recalled.Add(c.Amount)
+		if c.OriginalTicket == ticket && c.StatementDate == statementDate {
+			return nil, fmt.Errorf("ticket %s already has a clawback on the %s statement", ticket, statementDate)
 		}
 	}
-	if recalled.Add(amount).GreaterThan(orig.RebateAmount) {
-		return nil, fmt.Errorf("would recall %s of %s paid", recalled.Add(amount), orig.RebateAmount)
+	if total := s.recalled(ticket).Add(amount); total.GreaterThan(orig.RebateAmount) {
+		return nil, fmt.Errorf("would recall %s of %s paid", total, orig.RebateAmount)
 	}
 	cb := &Clawback{
 		ClawbackLine: brokerv1.ClawbackLine{

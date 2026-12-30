@@ -145,23 +145,16 @@ func TestPG_TreeStatementRecoversALostWebhook(t *testing.T) {
 	require.Equal(t, "F2 lan 10-20T16:00 t -", h.place("hung"))
 }
 
-func TestPG_TreeF0NamedAgainIsAChange(t *testing.T) {
+func TestPG_TreeRepeatedF0KeepsItsStart(t *testing.T) {
 	h := newTreeHarness(t)
 	f0 := func(id string) entity.ClientUpsert { return entity.ClientUpsert{ClientID: id, Tier: "F0"} }
 	h.webhook(clientEvent(t, at(9), f0("minh")))
 	h.webhook(clientEvent(t, at(10), f0("an")))
 	h.applied()
-	h.webhook(clientEvent(t, at(11), f0("an")))
+	h.webhook(clientEvent(t, at(11), f0("minh")), clientEvent(t, at(11), f0("an")))
+	require.Equal(t, "F0 - 10-20T09:00 f -", h.place("minh"), "another F0 since then changes nothing for him")
 	require.Equal(t, "F0 - 10-20T10:00 f -", h.place("an"))
 	require.Equal(t, 2, h.events())
-
-	h.webhook(clientEvent(t, at(12), f0("minh")))
-	require.Equal(t, "F0 - 10-20T12:00 t -", h.place("minh"))
-	require.Equal(t, 3, h.events())
-	h.applied()
-	h.webhook(clientEvent(t, at(13), f0("minh")))
-	require.Equal(t, "F0 - 10-20T12:00 f -", h.place("minh"))
-	require.Equal(t, 3, h.events())
 }
 
 func TestPG_TreeLaterNameIsSentOn(t *testing.T) {
@@ -185,7 +178,8 @@ func TestPG_TreeLaterNameIsSentOn(t *testing.T) {
 	h.webhook(clientEvent(t, at(9), entity.ClientUpsert{ClientID: "minh", Tier: "F0"}))
 	h.applied()
 	h.webhook(clientEvent(t, at(10), entity.ClientUpsert{ClientID: "minh", Name: "Minh"}))
-	require.Equal(t, "F0 - 10-20T09:00 f -", h.place("minh"), "a name does not claim the place again")
+	require.Equal(t, "F0 - 10-20T09:00 t -", h.place("minh"), "the name of an F0 is sent on as well")
+	require.Equal(t, 5, h.events())
 }
 
 func TestPG_TreeRetriedLineSendsItsEvent(t *testing.T) {

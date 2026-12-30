@@ -70,15 +70,19 @@ func TestBotOpensOnScheduleAndClosesAfterHold(t *testing.T) {
 		t.Fatalf("max_open caps bot positions, open=%d", botOpen())
 	}
 
-	// Past every hold time (max 90s): both close, each pushes TRADE_CLOSED, stats count them.
+	// Past every hold time (max 90s): both close, both are pushed, stats count them.
 	at(2 * time.Minute)
 	h.broker.runBots(t.Context())
 	bot := h.state.Bot(acc)
 	if bot.Trades != 2 || !bot.Rebate.IsPositive() {
 		t.Fatalf("bot stats %+v", bot)
 	}
-	if len(h.received) != sent+2 {
-		t.Fatalf("webhooks %d, want %d", len(h.received)-sent, 2)
+	if len(h.received) != sent {
+		t.Fatal("the price loop must not wait for a webhook")
+	}
+	h.broker.sendTrades(t.Context())
+	if len(h.received) != sent+1 || len(h.received[sent].Events) != 2 {
+		t.Fatalf("webhooks %+v, want one with both trades", h.received[sent:])
 	}
 	for _, tr := range h.state.Trades[len(h.state.Trades)-2:] {
 		if !tr.Bot || tr.CloseReason != CloseBot || tr.WebhookStatus != WebhookDelivered {
@@ -135,6 +139,7 @@ func TestBotDropRateAndValidation(t *testing.T) {
 		}
 	}
 	h.broker.runBots(t.Context())
+	h.broker.sendTrades(t.Context())
 	if len(h.received) != sent {
 		t.Fatal("drop_rate 100 must not push webhooks")
 	}

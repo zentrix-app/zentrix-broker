@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
 import { Trade, Clawback } from '../../types';
 import { WebhookInspector } from './WebhookInspector';
-import { api } from '../../lib/api';
+import { ApiError, api } from '../../lib/api';
+import { pushProblem } from '../../lib/format';
 import { AlertTriangle, FileText, Send } from 'lucide-react';
+
+const CLAWBACK_ERRORS: Record<string, string> = {
+  INVALID_DATE: 'Ngày sao kê không hợp lệ.',
+  PAST_DATE: 'Ngày sao kê phải từ hôm nay (giờ UTC) trở đi, vì Zentrix đã đọc sao kê của các ngày trước.',
+};
 
 interface ChaosPanelProps {
   closedTrades: Trade[];
@@ -21,13 +27,19 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
   const [statementDate, setStatementDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [statementJson, setStatementJson] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const currency = closedTrades.find((t) => t.ticket === selectedTicket)?.rebate_currency;
 
   const handlePushAll = async () => {
     setLoading(true);
     try {
-      await api.pushAll();
+      const { webhooks } = await api.pushAll();
       onRefreshState();
-      alert('Đã gửi toàn bộ sự kiện tồn đọng sang Zentrix!');
+      const failed = webhooks.filter((r) => !r.delivered);
+      alert(
+        failed.length === 0
+          ? 'Đã gửi toàn bộ sự kiện tồn đọng sang Zentrix!'
+          : `Zentrix chưa nhận hết: ${failed.length}/${webhooks.length} webhook có lỗi (${pushProblem(failed[0])}). Xem chi tiết ở danh sách webhook.`,
+      );
     } catch (err: any) {
       alert('Lỗi push: ' + err.message);
     } finally {
@@ -52,7 +64,7 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
       onRefreshState();
       alert(`Đã tạo Clawback thành công cho Ticket #${selectedTicket}. Thu hồi sẽ được Zentrix xử lý khi kéo sao kê ngày ${statementDate}.`);
     } catch (err: any) {
-      alert('Lỗi tạo clawback: ' + err.message);
+      alert('Lỗi tạo clawback: ' + ((err instanceof ApiError && err.code && CLAWBACK_ERRORS[err.code]) || err.message));
     } finally {
       setLoading(false);
     }
@@ -141,18 +153,19 @@ export const ChaosPanel: React.FC<ChaosPanelProps> = ({
               <option value="">-- Chọn Ticket đã đóng --</option>
               {closedTrades.map((t) => (
                 <option key={t.ticket} value={t.ticket}>
-                  #{t.ticket} - {t.symbol} {t.lots} Lots (Hoa hồng: ${t.rebate_amount})
+                  #{t.ticket} - {t.symbol} {t.lots} Lots (Hoa hồng: {t.rebate_amount} {t.rebate_currency})
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="text-xs text-[#848E9C] block mb-1">Số tiền thu hồi (USD):</label>
+            <label className="text-xs text-[#848E9C] block mb-1">Số tiền thu hồi{currency && ` (${currency})`}:</label>
             <input
               type="number"
               step="0.01"
               value={clawbackAmount}
+              placeholder="Để trống: phần còn lại"
               onChange={(e) => setClawbackAmount(e.target.value)}
               className="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-rose-400"
             />

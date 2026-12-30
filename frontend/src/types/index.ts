@@ -25,7 +25,7 @@ export interface Account {
 }
 
 export type Side = 'BUY' | 'SELL';
-export type WebhookStatus = 'DELIVERED' | 'DROPPED' | 'FAILED';
+export type WebhookStatus = 'DELIVERED' | 'PENDING' | 'DROPPED' | 'FAILED';
 
 export interface Trade {
   ticket: string;
@@ -34,9 +34,10 @@ export interface Trade {
   lots: string;
   open_time?: string;
   close_time?: string;
-  rebate_amount: string;
-  rebate_currency: string;
-  webhook_delivered: boolean;
+  // Rebate and webhook fields are the operator's only; a customer's API leaves them out.
+  rebate_amount?: string;
+  rebate_currency?: string;
+  webhook_delivered?: boolean;
   webhook_status?: WebhookStatus;
   webhook_error?: string;
   // Present on trades closed from the terminal.
@@ -76,7 +77,8 @@ export interface BotSettings {
 
 export interface BotConfig extends BotSettings {
   trades: number;
-  rebate: string;
+  /** Operator only. */
+  rebate?: string;
   last_error?: string;
   started_at?: string;
   next_open_at: string;
@@ -129,7 +131,8 @@ export interface SimulatorState {
   clients: Record<string, Client>;
   accounts: Record<string, Account>;
   trades: Trade[];
-  clawbacks: Clawback[];
+  /** Operator only. */
+  clawbacks?: Clawback[];
   positions?: Position[];
   balances?: Record<string, string>;
   next_ticket: number;
@@ -138,6 +141,8 @@ export interface SimulatorState {
 
 export interface PushResult {
   status: number;
+  /** Zentrix took every event sent; status 200 alone does not say so. */
+  delivered: boolean;
   response?: any;
   error?: string;
 }

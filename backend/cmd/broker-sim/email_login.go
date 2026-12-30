@@ -239,11 +239,16 @@ func (p *IdP) signIn(w http.ResponseWriter, r *http.Request, page signInPage) (s
 		form = r.PostForm
 	}
 	if c, ok := p.signedIn(r); ok && !form.Has("email") && !form.Has("login_id") && !form.Has("other") {
+		status := http.StatusOK
 		if form.Has("continue") {
-			return c.ClientID, true
+			if form.Get("continue") == c.ClientID {
+				return c.ClientID, true
+			}
+			// Another tab signed somebody else in after this page was shown.
+			status, page.Error = http.StatusConflict, "Trình duyệt này đã chuyển sang tài khoản khác. Hãy kiểm tra lại trước khi tiếp tục."
 		}
 		page.Session = &c
-		renderSignIn(w, http.StatusOK, page)
+		renderSignIn(w, status, page)
 		return "", false
 	}
 	if p.sendCode == nil {
@@ -367,8 +372,9 @@ input:focus-visible,button:focus-visible{outline:2px solid #00ff7f;outline-offse
 button{width:100%;height:48px;margin-top:16px;border:0;border-radius:12px;background:#00ff7f;color:#0a1117;font-size:16px;font-weight:600;cursor:pointer}
 .link{background:none;color:#c3d1da;font-weight:400;font-size:14px;text-decoration:underline;margin-top:8px}.who{padding:12px 14px;border:1px solid #2a3e4b;border-radius:12px;background:#101a22}.who b{display:block;color:#eef5f8}.err{color:#ffadbd;margin:0 0 16px}</style></head>
 <body><main>{{define "hidden"}}{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}{{end}}{{define "error"}}{{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}{{end}}{{if .Session}}<h1>Tiếp tục với tài khoản này?</h1>
+{{template "error" .}}
 <p class="who"><b>{{.Session.Name}}</b>{{.Session.Email}}</p>
-<form method="post" action="{{.Action}}">{{template "hidden" .}}<button name="continue" value="1" autofocus>{{if .ForZentrix}}Đăng nhập Zentrix{{else if .ForOps}}Vào trang vận hành{{else}}Vào trang giao dịch{{end}}</button></form>
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<button name="continue" value="{{.Session.ClientID}}" autofocus>{{if .ForZentrix}}Đăng nhập Zentrix{{else if .ForOps}}Vào trang vận hành{{else}}Vào trang giao dịch{{end}}</button></form>
 <form method="post" action="{{.Action}}">{{template "hidden" .}}<button class="link" name="other" value="1">Dùng tài khoản khác</button></form>
 {{else if .NeedsName}}<h1>Mở tài khoản mới</h1><p>{{.Email}} chưa có tài khoản sàn. Điền tên để mở, bạn sẽ có ngay một tài khoản MT5 với 10,000,000 USD.</p>
 {{template "error" .}}

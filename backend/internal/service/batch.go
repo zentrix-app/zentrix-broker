@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/zentrix-app/zentrix-broker/internal/entity"
+	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/database"
 )
 
@@ -90,6 +91,10 @@ func (b *batch) statement(ctx context.Context, st *entity.Statement) error {
 }
 
 func (b *batch) csv(ctx context.Context, trades []entity.TradeLine) error {
+	trades, err := b.defaultCurrency(ctx, trades)
+	if err != nil {
+		return err
+	}
 	if err := b.resolveAccounts(ctx, nil, trades, nil); err != nil {
 		return err
 	}
@@ -98,6 +103,34 @@ func (b *batch) csv(ctx context.Context, trades []entity.TradeLine) error {
 		return err
 	}
 	return b.p.emit(ctx, msgs)
+}
+
+// defaultCurrency reads lines without a currency as USD. It refuses those of an account nobody described yet: that may be
+// a cent account, and the line would fix its currency for good.
+func (b *batch) defaultCurrency(ctx context.Context, trades []entity.TradeLine) ([]entity.TradeLine, error) {
+	known := map[string]bool{}
+	kept := make([]entity.TradeLine, 0, len(trades))
+	for _, t := range trades {
+		if t.RebateCurrency == "" {
+			t.RebateCurrency = contracts.CurrencyUSD
+			if _, asked := known[t.AccountNumber]; !asked && t.Validate() == nil {
+				acc, err := b.p.store.FindAccount(ctx, b.tenantID, t.AccountNumber)
+				if err != nil {
+					return nil, infra(err)
+				}
+				known[t.AccountNumber] = acc != nil
+			}
+			if found, asked := known[t.AccountNumber]; asked && !found {
+				t.RebateCurrency = ""
+				if err := b.line("trade", t.Ticket, t, ErrCurrencyMissing); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+		kept = append(kept, t)
+	}
+	return kept, nil
 }
 
 // tradeMessages keeps the broker's line order; accounts are already resolved.

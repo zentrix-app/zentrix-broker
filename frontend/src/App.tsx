@@ -14,7 +14,6 @@ import { CreateClientModal } from './components/users/CreateClientModal';
 import { MemberStart } from './components/users/MemberStart';
 import { Brand, SecondaryButton } from './components/ui';
 
-const HTTP_OK = 200;
 const ACCOUNT_KEY = 'zentrix-sim.account';
 const defaultBalance = (a: Account) => (a.currency === 'USC' ? '1000000000' : '10000000');
 
@@ -27,7 +26,7 @@ export const App: React.FC = () => {
   const [creating, setCreating] = useState<Place | null>(null);
   // Something was stored here that Zentrix did not take.
   const [unsent, setUnsent] = useState(false);
-  const sent = (results: (PushResult | undefined)[]) => setUnsent(results.some((r) => r?.status !== HTTP_OK));
+  const sent = (results: (PushResult | undefined)[]) => setUnsent(results.some((r) => !r?.delivered));
 
   const state = usePolling<SimulatorState>(api.getState, 2000);
   const accounts = useMemo(
