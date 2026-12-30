@@ -1,17 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Account, Client, SimulatorState, WebhookLogItem } from './types';
+import { Account, Client, PushResult, SimulatorState, WebhookLogItem } from './types';
 import { api } from './lib/api';
 import { IS_OPERATOR, goToSignIn } from './lib/mode';
+import { setOperatorToken } from './lib/operator';
 import { usePolling } from './lib/usePolling';
 import { PersonalArea } from './components/personal/PersonalArea';
 import { ChaosPanel } from './components/chaos/ChaosPanel';
 import { Terminal } from './components/terminal/Terminal';
 import { AppView, NavTabs, TerminalHeader } from './components/terminal/TerminalHeader';
 import { UserPicker } from './components/users/UserPicker';
+import { Place } from './components/users/TierFields';
 import { CreateClientModal } from './components/users/CreateClientModal';
 import { MemberStart } from './components/users/MemberStart';
-import { Brand } from './components/ui';
+import { Brand, SecondaryButton } from './components/ui';
 
+const HTTP_OK = 200;
 const ACCOUNT_KEY = 'zentrix-sim.account';
 const defaultBalance = (a: Account) => (a.currency === 'USC' ? '1000000000' : '10000000');
 
@@ -20,7 +23,11 @@ export const App: React.FC = () => {
     () => new URLSearchParams(location.search).get('account') || localStorage.getItem(ACCOUNT_KEY),
   );
   const [view, setView] = useState<AppView>('terminal');
-  const [modalOpen, setModalOpen] = useState(false);
+  // The place in the tree that the new client starts with; null while the form is closed.
+  const [creating, setCreating] = useState<Place | null>(null);
+  // Something was stored here that Zentrix did not take.
+  const [unsent, setUnsent] = useState(false);
+  const sent = (results: (PushResult | undefined)[]) => setUnsent(results.some((r) => r?.status !== HTTP_OK));
 
   const state = usePolling<SimulatorState>(api.getState, 2000);
   const accounts = useMemo(
@@ -71,26 +78,30 @@ export const App: React.FC = () => {
     setAccountNumber(a.account_number);
     setView('terminal');
   };
+  const signOut = async () => {
+    setOperatorToken('');
+    await api.logout();
+    goToSignIn();
+  };
   const changeUser = async () => {
-    if (!IS_OPERATOR) {
-      await api.logout();
-      goToSignIn();
-      return;
-    }
+    if (!IS_OPERATOR) return signOut();
     setAccountNumber(null);
     setView('terminal');
   };
 
   const modal = (
-    <CreateClientModal
-      open={modalOpen}
-      clients={clients ?? []}
-      onClose={() => setModalOpen(false)}
-      onCreated={() => {
-        setModalOpen(false);
-        state.reload();
-      }}
-    />
+    creating && (
+      <CreateClientModal
+        place={creating}
+        clients={clients ?? []}
+        onClose={() => setCreating(null)}
+        onCreated={(_, webhook) => {
+          setCreating(null);
+          sent([webhook]);
+          state.reload();
+        }}
+      />
+    )
   );
 
   const pickerHeader = (
@@ -98,6 +109,9 @@ export const App: React.FC = () => {
       <Brand onClick={() => setView('terminal')} />
       <div className="ml-auto flex items-center gap-2">
         <NavTabs view={view === 'chaos' ? 'chaos' : ('none' as AppView)} onChange={setView} locked={['personal']} />
+        <SecondaryButton className="h-8" onClick={signOut}>
+          Đăng xuất
+        </SecondaryButton>
       </div>
     </header>
   );
@@ -129,11 +143,13 @@ export const App: React.FC = () => {
           accounts={accounts}
           balances={balances}
           offline={Boolean(state.error)}
+          unsent={unsent}
+          onResend={async () => sent(await api.pushAll().then((r) => r.webhooks, () => [undefined]))}
           header={pickerHeader}
           onPick={pick}
-          onCreateClient={() => setModalOpen(true)}
+          onCreateClient={setCreating}
           onOpenAccount={async (c) => {
-            await api.createAccount({ client_id: c.client_id, push: true });
+            sent([(await api.createAccount({ client_id: c.client_id, push: true })).webhook]);
             await state.reload();
           }}
           onRetry={state.reload}

@@ -173,16 +173,46 @@ func (s *State) PlaceClient(id, tier, parent string, now time.Time) (c Client, m
 	if stored.Tier == tier && stored.ParentClientID == parent {
 		return *stored, false, nil
 	}
-	if stored.Tier == brokerv1.TierF0 && tier != brokerv1.TierF0 {
-		for _, agent := range s.Clients {
-			if agent.Tier == brokerv1.TierF1 && agent.ParentClientID == id {
-				return Client{}, false, fmt.Errorf("%s still has F1s; give them another F0 first", id)
-			}
-		}
+	if err := s.checkPlace(id, tier, parent); err != nil {
+		return Client{}, false, err
 	}
 	since := now.UTC()
 	stored.Tier, stored.ParentClientID, stored.TierSince = tier, parent, &since
 	return *stored, true, s.save()
+}
+
+// CheckPlace refuses a place the tree does not have, before anything of the client is stored.
+func (s *State) CheckPlace(id, tier, parent string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checkPlace(id, tier, parent)
+}
+
+// checkPlace: an F1 stands under an F0, an F2 under an F1 or F0, and nobody leaves people behind who need him. Needs mu.
+func (s *State) checkPlace(id, tier, parent string) error {
+	if parent != "" {
+		upline, ok := s.Clients[parent]
+		switch {
+		case !ok:
+			return fmt.Errorf("unknown upline %q", parent)
+		case tier == brokerv1.TierF1 && upline.Tier != brokerv1.TierF0:
+			return fmt.Errorf("the upline of an F1 must be an F0, %s is not", parent)
+		case tier == brokerv1.TierF2 && upline.Tier != brokerv1.TierF0 && upline.Tier != brokerv1.TierF1:
+			return fmt.Errorf("the upline of an F2 must be an F1 or F0, %s is not", parent)
+		}
+	}
+	for _, c := range s.Clients {
+		if c.ParentClientID != id {
+			continue
+		}
+		if c.Tier == brokerv1.TierF1 && tier != brokerv1.TierF0 {
+			return fmt.Errorf("%s still has F1s; give them another F0 first", id)
+		}
+		if c.Tier == brokerv1.TierF2 && tier == brokerv1.TierF2 {
+			return fmt.Errorf("%s still has F2s; give them another upline first", id)
+		}
+	}
+	return nil
 }
 
 func (s *State) Client(id string) (*Client, bool) {

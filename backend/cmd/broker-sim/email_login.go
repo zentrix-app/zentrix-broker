@@ -222,6 +222,7 @@ type signInPage struct {
 	Action     string // where the forms are sent
 	Hidden     map[string]string
 	ForZentrix bool // the customer comes from Zentrix and goes back there
+	ForOps     bool // an operator goes on to his console
 	Session    *Client
 	LoginID    string
 	NeedsName  bool
@@ -332,14 +333,18 @@ func (p *IdP) enter(w http.ResponseWriter, clientID string) (string, bool) {
 	return clientID, true
 }
 
-// login signs a customer in to the broker's own site.
+// login signs somebody in to the broker's own site; ?to=ops brings an operator to his console.
 func (p *IdP) login(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
-	if _, done := p.signIn(w, r, signInPage{Action: "/login"}); done {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+	page, target := signInPage{Action: "/login"}, "/"
+	if r.URL.Query().Get("to") == "ops" {
+		page.Action, page.ForOps, target = "/login?to=ops", true, "/ops"
+	}
+	if _, done := p.signIn(w, r, page); done {
+		http.Redirect(w, r, target, http.StatusSeeOther)
 	}
 }
 
@@ -363,7 +368,7 @@ button{width:100%;height:48px;margin-top:16px;border:0;border-radius:12px;backgr
 .link{background:none;color:#c3d1da;font-weight:400;font-size:14px;text-decoration:underline;margin-top:8px}.who{padding:12px 14px;border:1px solid #2a3e4b;border-radius:12px;background:#101a22}.who b{display:block;color:#eef5f8}.err{color:#ffadbd;margin:0 0 16px}</style></head>
 <body><main>{{define "hidden"}}{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}{{end}}{{define "error"}}{{with .Error}}<p class="err" role="alert">{{.}}</p>{{end}}{{end}}{{if .Session}}<h1>Tiếp tục với tài khoản này?</h1>
 <p class="who"><b>{{.Session.Name}}</b>{{.Session.Email}}</p>
-<form method="post" action="{{.Action}}">{{template "hidden" .}}<button name="continue" value="1" autofocus>{{if .ForZentrix}}Đăng nhập Zentrix{{else}}Vào trang giao dịch{{end}}</button></form>
+<form method="post" action="{{.Action}}">{{template "hidden" .}}<button name="continue" value="1" autofocus>{{if .ForZentrix}}Đăng nhập Zentrix{{else if .ForOps}}Vào trang vận hành{{else}}Vào trang giao dịch{{end}}</button></form>
 <form method="post" action="{{.Action}}">{{template "hidden" .}}<button class="link" name="other" value="1">Dùng tài khoản khác</button></form>
 {{else if .NeedsName}}<h1>Mở tài khoản mới</h1><p>{{.Email}} chưa có tài khoản sàn. Điền tên để mở, bạn sẽ có ngay một tài khoản MT5 với 10,000,000 USD.</p>
 {{template "error" .}}

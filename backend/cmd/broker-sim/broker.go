@@ -33,9 +33,11 @@ type Broker struct {
 	now            func() time.Time
 	market         *Market
 	log            *deliveryLog
-	vault          *vaultClient // nil unless SIM_PAYOUT_* is set
-	adminToken     string       // opens /sim/*; empty closes it
-	openControls   bool         // local machine only: /sim/* needs no token
+	vault          *vaultClient    // nil unless SIM_PAYOUT_* is set
+	adminToken     string          // opens /sim/*; empty closes it
+	openControls   bool            // local machine only: /sim/* needs no token
+	operators      map[string]bool // lower-case emails that open /sim/* once signed in
+	idp            *IdP            // knows who is signed in
 	seedEmails     map[string]string
 }
 
@@ -52,7 +54,7 @@ func (b *Broker) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /statements", b.statement)
 	mux.HandleFunc("GET /health", b.health)
 
-	// Every /sim/ route sits behind the operator token, so a new one cannot be left open.
+	// Every /sim/ route sits behind the operator check, so a new one cannot be left open.
 	controls := http.NewServeMux()
 	b.registerControls(controls)
 	mux.Handle("/sim/", b.requireOperator(controls))
@@ -183,6 +185,9 @@ func (b *Broker) event(eventType string, data any) brokerv1.WebhookEvent {
 
 // --- controls ---
 
+// noInboxDomain never resolves (RFC 2606); Zentrix sends nothing to .invalid addresses.
+const noInboxDomain = "simulated.invalid"
+
 type clientRequest struct {
 	ClientID      string `json:"client_id"`
 	Email         string `json:"email"`
@@ -212,11 +217,15 @@ func (b *Broker) createClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]any, error) {
-	if req.Email == "" {
-		return nil, fmt.Errorf("email is required")
-	}
 	if req.ClientID == "" {
 		req.ClientID = "sim-" + strings.ToLower(randomID(6))
+	}
+	if strings.TrimSpace(req.Email) == "" {
+		if _, exists := b.state.Client(req.ClientID); exists {
+			return nil, fmt.Errorf("email is required")
+		}
+		// A made-up person: no mail reaches him, so nobody signs in as him.
+		req.Email = req.ClientID + "@" + noInboxDomain
 	}
 	// This API has no auth and the email receives sign-in codes, so it can never be moved to another inbox here.
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -240,6 +249,11 @@ func (b *Broker) addClient(ctx context.Context, req clientRequest) (map[string]a
 	line.Tier, line.ParentClientID, line.TierSince = req.Tier, req.ParentClientID, nil
 	if err := line.Validate(); err != nil {
 		return nil, err
+	}
+	if req.Tier != "" {
+		if err := b.state.CheckPlace(client.ClientID, req.Tier, req.ParentClientID); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := b.state.UpsertClient(client); err != nil {
 		return nil, err

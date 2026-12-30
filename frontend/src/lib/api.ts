@@ -31,12 +31,12 @@ function apiUrl(path: string): string {
 
 /** Error from the simulator; code is set for refused orders (e.g. INSUFFICIENT_MARGIN). */
 export class ApiError extends Error {
-  constructor(message: string, public code?: string, public status?: number) {
+  constructor(message: string, public code?: string, public status?: number, public email?: string) {
     super(message);
   }
 }
 
-/** An operator's call carries his token, a customer's his session cookie. A refused one asks to sign in again. */
+/** Calls carry the session cookie, an operator's also the token if he typed one. A refused one asks to sign in again. */
 async function simFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   const token = IS_OPERATOR ? getOperatorToken() : '';
@@ -57,7 +57,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError('broker unreachable', 'NETWORK');
   }
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(body.error || res.statusText, body.code, res.status);
+  if (!res.ok) throw new ApiError(body.error || res.statusText, body.code, res.status, body.email);
   return body as T;
 }
 
@@ -123,7 +123,8 @@ export const api = {
 
   async createClient(data: {
     client_id?: string;
-    email: string;
+    /** Left out for a made-up person, who cannot sign in. */
+    email?: string;
     name?: string;
     is_partner?: boolean;
     partner_code?: string;
