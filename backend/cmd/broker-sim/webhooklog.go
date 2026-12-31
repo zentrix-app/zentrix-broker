@@ -98,8 +98,9 @@ func closeSource(reason string) string {
 
 // subject is what a webhook event is about.
 type subject struct {
-	Ticket   string `json:"ticket"`
-	ClientID string `json:"client_id"`
+	Ticket        string `json:"ticket"`
+	ClientID      string `json:"client_id"`
+	AccountNumber string `json:"account_number"`
 }
 
 func subjectOf(e brokerv1.WebhookEvent) (s subject) {

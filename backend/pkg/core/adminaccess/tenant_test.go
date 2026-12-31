@@ -12,6 +12,7 @@ func TestTenantRoleIsClosedByDefault(t *testing.T) {
 	own := uuid.New()
 	tenant := &Access{Role: RoleTenant, TenantIDs: []uuid.UUID{own}}
 	require.True(t, tenant.MayCall(http.MethodPost, "/api/v1/brokers/:broker/submissions"))
+	require.True(t, tenant.MayCall(http.MethodGet, "/api/v1/brokers/statements/schedule"))
 	for _, r := range [][2]string{
 		{http.MethodPost, "/api/v1/brokers/:broker/statements"},
 		{http.MethodPost, "/api/v1/brokers/submissions/:id/approve"},

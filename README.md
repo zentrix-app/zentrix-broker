@@ -95,6 +95,9 @@ make build
 # Run unit tests
 make test
 
+# Write .sim.env and .sim-seed.sql for local development, with who may open /ops
+SIM_OPERATOR_EMAILS=you@example.com make sim-setup
+
 # Run Broker Simulator API & IdP (port 9100)
 make run-sim
 
@@ -104,6 +107,29 @@ make run-server
 # Build backend Docker image
 make docker-build
 ```
+
+### Operator access and testing the F0/F1/F2 flow
+
+`make sim-setup` (or `go run ./cmd/broker-sim setup -operators a@x.com,b@x.com`) can be run again at any time. It keeps the secrets, the lines it does not manage (`SIM_SEED_EMAILS`, `SIM_PAYOUT_*`...) and a webhook URL you changed; only the old generated default on port `8000` moves to broker-svc on port `8082`. New operator emails replace the ones in the file; without any, those stay. Restart `make run-sim` afterwards. A webhook URL set in the operator console wins over `SIM_WEBHOOK_URL`.
+
+Open `/ops` in one of two ways:
+
+- **Operator email:** sign in with an email of `SIM_OPERATOR_EMAILS`. The code needs `RESEND_API_KEY`; with `SIM_INSECURE_LOGIN=true` and no key it is written to the log instead (local machine only, off by default).
+- **Token:** `SIM_ADMIN_TOKEN` from `.sim.env`, which setup generates.
+
+To test the whole flow:
+
+1. Run broker-svc (`make run-server`, port `8082`) and the simulator, then create an F0, an F1 under it and an F2 under that F1 in `/ops`, each with an account.
+2. Close trades on their accounts. Zentrix receives them by webhook, or from the daily statement when the webhook was dropped, and books the shares of F0, F1 and F2 as "Chờ đối soát".
+3. In the Zentrix admin, a `SUPER_ADMIN` records the payment that came in from the broker on the settlement, then approves it ("Duyệt và giải ngân"). Only then do the shares become "Khả dụng" for F0, F1 and F2.
+
+> **Warning:** do not use the simulator's own "Trả rebate" for this test. It bypasses Zentrix's settlement and pays the whole rebate of a client straight to that client's wallet, without the F0/F1/F2 split.
+
+Webhook delivery of the simulator:
+
+- Clients and accounts that Zentrix has not taken go ahead of the next webhook, in the order clients, accounts, trades.
+- A trade whose webhook fails by network error, timeout or `5xx` stays `PENDING` and is sent again after 5 seconds, doubling up to 5 minutes, also after a restart. `4xx` and refused lines become `FAILED` and are sent again only on request.
+- A webhook dropped on purpose stays `DROPPED`; the daily statement makes up for it.
 
 ### Broker connections (broker-svc)
 
@@ -132,6 +158,7 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
   | `POST /brokers/reports/csv` | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements/pull` | yes | yes | no (`403`) |
+  | `GET /brokers/statements/schedule` | yes | yes | yes |
   | `POST /brokers/ingest-failures/:id/retry` | yes | yes | no (`403`) |
   | `POST`, `GET /brokers/:broker/submissions` | yes | yes | yes |
   | `POST /brokers/submissions/:id/approve`, `/reject` | yes | no (`403`) | no (`403`) |

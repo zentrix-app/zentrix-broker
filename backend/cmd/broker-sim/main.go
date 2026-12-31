@@ -125,7 +125,7 @@ func serve() error {
 		adminToken:     adminToken,
 		openControls:   local && adminToken == "",
 		state:          state,
-		webhookURL:     env("SIM_WEBHOOK_URL", "http://localhost:8082/api/v1/brokers/webhooks/sim"),
+		webhookURL:     env("SIM_WEBHOOK_URL", defaultWebhookURL),
 		webhookSecret:  []byte(secret),
 		statementToken: token,
 		http:           &http.Client{Timeout: 30 * time.Second},

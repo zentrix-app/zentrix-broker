@@ -35,9 +35,15 @@ type Client struct {
 // Webhook delivery outcomes of a closed trade.
 const (
 	WebhookDelivered = "DELIVERED"
-	WebhookPending   = "PENDING" // waits for sendTrades, also across a restart
+	WebhookPending   = "PENDING" // waits for sendTrades, or for another try at WebhookRetryAt; also across a restart
 	WebhookDropped   = "DROPPED" // not sent on purpose; the daily statement makes up for it
-	WebhookFailed    = "FAILED"
+	WebhookFailed    = "FAILED"  // Zentrix refused it; sent again only on request
+)
+
+// Wait before a trade is sent again: doubles from the first to the longest.
+const (
+	webhookRetryFirst = 5 * time.Second
+	webhookRetryMax   = 5 * time.Minute
 )
 
 // Trade is a closed trade plus whether its webhook was delivered, so a dropped
@@ -47,6 +53,9 @@ type Trade struct {
 	WebhookDelivered bool   `json:"webhook_delivered"`
 	WebhookStatus    string `json:"webhook_status,omitempty"`
 	WebhookError     string `json:"webhook_error,omitempty"`
+	// Tries that did not reach Zentrix, and when a PENDING trade is due again.
+	WebhookAttempts int        `json:"webhook_attempts,omitempty"`
+	WebhookRetryAt  *time.Time `json:"webhook_retry_at,omitempty"`
 	// Set for trades closed from the terminal (not for generated ones).
 	Side        string           `json:"side,omitempty"`
 	OpenPrice   *decimal.Decimal `json:"open_price,omitempty"`
@@ -110,6 +119,8 @@ type State struct {
 	Sessions    map[string]Session                 `json:"sessions,omitempty"`
 	// Undelivered counts the changes of each client since Zentrix last took him.
 	Undelivered map[string]int64 `json:"undelivered,omitempty"`
+	// UndeliveredAccounts is the same for accounts, by number.
+	UndeliveredAccounts map[string]int64 `json:"undelivered_accounts,omitempty"`
 }
 
 func LoadState(path string) (*State, error) {
@@ -180,54 +191,82 @@ func (s *State) markUndelivered(clientID string) {
 	s.Undelivered[clientID]++
 }
 
-// UndeliveredClients returns the clients Zentrix has yet to take as they are now, with their count in Undelivered.
-func (s *State) UndeliveredClients() (clients []brokerv1.ClientUpsert, versions map[string]int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id := range s.Undelivered {
-		clients = append(clients, s.Clients[id].upsert())
-	}
-	slices.SortFunc(clients, func(x, y brokerv1.ClientUpsert) int { return strings.Compare(x.ClientID, y.ClientID) })
-	return clients, maps.Clone(s.Undelivered)
+// undelivered holds the lines Zentrix has yet to take as they are now, with their counts in the state.
+type undelivered struct {
+	clients         []brokerv1.ClientUpsert
+	accounts        []brokerv1.AccountUpsert
+	clientVersions  map[string]int64
+	accountVersions map[string]int64
 }
 
-// RecordDelivery stores what became of sent events; problem is empty for one Zentrix took. A client who changed after
-// versions was read stays undelivered, and a trade that arrived once stays delivered.
-func (s *State) RecordDelivery(events []brokerv1.WebhookEvent, versions map[string]int64, problem func(eventID string) string) error {
+func (s *State) undeliveredLines() undelivered {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := undelivered{clientVersions: maps.Clone(s.Undelivered), accountVersions: maps.Clone(s.UndeliveredAccounts)}
+	for _, id := range slices.Sorted(maps.Keys(s.Undelivered)) {
+		u.clients = append(u.clients, s.Clients[id].upsert())
+	}
+	for _, number := range slices.Sorted(maps.Keys(s.UndeliveredAccounts)) {
+		u.accounts = append(u.accounts, *s.Accounts[number])
+	}
+	return u
+}
+
+// RecordDelivery stores what became of sent events. A client or account that changed after sent was read stays
+// undelivered, and a trade that arrived once stays delivered.
+func (s *State) RecordDelivery(events []brokerv1.WebhookEvent, sent undelivered, res PushResult, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	trades := map[string]string{}
 	for _, e := range events {
-		subject, failure := subjectOf(e), problem(e.EventID)
+		subject, failure := subjectOf(e), res.problem(e.EventID)
 		switch {
 		case e.EventType == brokerv1.EventTradeClosed:
 			trades[subject.Ticket] = failure
-		case e.EventType == brokerv1.EventClientUpsert && failure == "" && s.Undelivered[subject.ClientID] == versions[subject.ClientID]:
+		case failure != "":
+		case e.EventType == brokerv1.EventClientUpsert && s.Undelivered[subject.ClientID] == sent.clientVersions[subject.ClientID]:
 			delete(s.Undelivered, subject.ClientID)
+		case e.EventType == brokerv1.EventAccountUpsert && s.UndeliveredAccounts[subject.AccountNumber] == sent.accountVersions[subject.AccountNumber]:
+			delete(s.UndeliveredAccounts, subject.AccountNumber)
 		}
 	}
 	if len(trades) > 0 {
 		for _, t := range s.Trades {
-			failure, sent := trades[t.Ticket]
+			failure, ok := trades[t.Ticket]
 			switch {
-			case !sent || failure != "" && t.WebhookDelivered:
+			case !ok || failure != "" && t.WebhookDelivered:
+			case failure != "" && res.temporary():
+				t.WebhookAttempts++
+				retryAt := now.UTC().Add(webhookRetryDelay(t.WebhookAttempts))
+				t.WebhookStatus, t.WebhookError, t.WebhookRetryAt = WebhookPending, failure, &retryAt
 			case failure != "":
-				t.WebhookStatus, t.WebhookError = WebhookFailed, failure
+				t.WebhookStatus, t.WebhookError, t.WebhookAttempts, t.WebhookRetryAt = WebhookFailed, failure, 0, nil
 			default:
-				t.WebhookStatus, t.WebhookError, t.WebhookDelivered = WebhookDelivered, "", true
+				t.WebhookStatus, t.WebhookError, t.WebhookAttempts, t.WebhookRetryAt = WebhookDelivered, "", 0, nil
+				t.WebhookDelivered = true
 			}
 		}
 	}
 	return s.save()
 }
 
-// PendingTrades returns up to limit trades that wait for their webhook, in the order they were closed.
-func (s *State) PendingTrades(limit int) []Trade {
+// webhookRetryDelay is the wait after the given number of failed tries.
+func webhookRetryDelay(attempts int) time.Duration {
+	delay := webhookRetryFirst
+	for ; attempts > 1 && delay < webhookRetryMax; attempts-- {
+		delay *= 2
+	}
+	return min(delay, webhookRetryMax)
+}
+
+// PendingTrades returns up to limit trades whose webhook is due, in the order they were closed.
+func (s *State) PendingTrades(now time.Time, limit int) []Trade {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []Trade
 	for _, t := range s.Trades {
-		if t.WebhookStatus == WebhookPending && len(out) < limit {
+		due := t.WebhookRetryAt == nil || !now.Before(*t.WebhookRetryAt)
+		if t.WebhookStatus == WebhookPending && due && len(out) < limit {
 			out = append(out, *t)
 		}
 	}
@@ -372,6 +411,10 @@ func (s *State) openAccount(clientID, platform, currency string, at time.Time) (
 	s.NextAccount++
 	s.Accounts[acc.AccountNumber] = acc
 	s.Balances[acc.AccountNumber] = initialBalance(currency)
+	if s.UndeliveredAccounts == nil {
+		s.UndeliveredAccounts = map[string]int64{}
+	}
+	s.UndeliveredAccounts[acc.AccountNumber]++
 	cp := *acc
 	return &cp, nil
 }
@@ -441,8 +484,8 @@ func (s *State) Account(number string) (*brokerv1.AccountUpsert, bool) {
 	return &cp, true
 }
 
-// AddTrade assigns the next ticket and stores the trade.
-func (s *State) AddTrade(t brokerv1.TradeLine) (*Trade, error) {
+// AddTrade assigns the next ticket and stores the trade with its webhook status.
+func (s *State) AddTrade(t brokerv1.TradeLine, webhook string) (*Trade, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t.Ticket = fmt.Sprint(s.NextTicket)
@@ -450,26 +493,9 @@ func (s *State) AddTrade(t brokerv1.TradeLine) (*Trade, error) {
 		return nil, err
 	}
 	s.NextTicket++
-	tr := &Trade{TradeLine: t}
+	tr := &Trade{TradeLine: t, WebhookStatus: webhook}
 	s.Trades = append(s.Trades, tr)
 	return tr, s.save()
-}
-
-func (s *State) MarkDelivered(ticket string) error {
-	return s.SetWebhookStatus(ticket, WebhookDelivered, "")
-}
-
-// SetWebhookStatus records how the trade's TRADE_CLOSED webhook went.
-func (s *State) SetWebhookStatus(ticket, status, errMsg string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, t := range s.Trades {
-		if t.Ticket == ticket {
-			t.WebhookStatus, t.WebhookError = status, errMsg
-			t.WebhookDelivered = status == WebhookDelivered
-		}
-	}
-	return s.save()
 }
 
 // initialBalanceUSD is the demo deposit of a new account, in USD.

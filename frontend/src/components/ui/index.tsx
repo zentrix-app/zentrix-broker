@@ -76,9 +76,12 @@ export const WebhookBadge: React.FC<{ status: WebhookStatus; error?: string }> =
     );
   if (status === 'PENDING')
     return (
-      <span className={cn(badgeBase, 'bg-surface-2 text-muted')} title="Đang chờ gửi webhook sang Zentrix">
+      <span
+        className={cn(badgeBase, 'bg-surface-2 text-muted')}
+        title={error ? `Chưa gửi được (${error}), sẽ tự gửi lại` : 'Đang chờ gửi webhook sang Zentrix'}
+      >
         <Clock className="size-3" />
-        Đang gửi
+        {error ? 'Chờ gửi lại' : 'Đang gửi'}
       </span>
     );
   if (status === 'DROPPED')

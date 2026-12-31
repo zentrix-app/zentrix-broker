@@ -8,6 +8,12 @@ import { IS_OPERATOR } from '../../lib/mode';
 
 type Tab = 'pos' | 'pending' | 'hist';
 
+/** A pending trade can be sent by hand once a try has failed. */
+const canResend = (t: Trade) => {
+  const status = webhookStatusOf(t);
+  return IS_OPERATOR && status !== 'DELIVERED' && (status !== 'PENDING' || Boolean(t.webhook_error));
+};
+
 export const webhookStatusOf = (t: Trade): WebhookStatus => t.webhook_status ?? (t.webhook_delivered ? 'DELIVERED' : 'DROPPED');
 
 interface Props {
@@ -132,7 +138,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                   <span className={trendClass(trend(h.profit))}>{fmtSigned(h.profit)}</span>
                 </span>
               </span>
-              {IS_OPERATOR && status !== 'DELIVERED' && status !== 'PENDING' && (
+              {canResend(h) && (
                 <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
               )}
             </li>
@@ -240,7 +246,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                 </td>
                 <td className={cn(td, 'text-muted')}>{fmtTime(h.close_time)}</td>
                 <td className="sticky right-0 bg-surface px-2 py-1 group-hover:bg-[#21252d]">
-                  {IS_OPERATOR && status !== 'DELIVERED' && status !== 'PENDING' && (
+                  {canResend(h) && (
                     <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
                   )}
                 </td>

@@ -40,6 +40,7 @@ func SetupRoutes(e *echo.Echo, handler *BrokerHandler, appLogger logger.Logger, 
 	// Uploaded content becomes member balances, so only a super admin may supply it; a pull reads the configured source.
 	brokers.POST("/reports/csv", handler.UploadCSVReport, admin, access, adminaccess.RequireSuperAdmin())
 	brokers.POST("/:broker/statements", handler.UploadStatement, admin, access, adminaccess.RequireSuperAdmin())
+	brokers.GET("/statements/schedule", handler.StatementSchedule, admin, access)
 	brokers.POST("/:broker/statements/pull", handler.PullStatement, admin, access)
 	brokers.POST("/ingest-failures/:id/retry", handler.RetryIngestFailure, admin, access)
 

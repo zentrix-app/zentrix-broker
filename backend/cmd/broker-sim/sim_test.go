@@ -401,15 +401,16 @@ func TestStateSurvivesRestart(t *testing.T) {
 }
 
 func TestSetupKeepsSecretsAndWritesSeed(t *testing.T) {
+	t.Setenv("SIM_OPERATOR_EMAILS", "")
 	dir := t.TempDir()
 	if err := setup([]string{"-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	first, _ := readEnvFile(filepath.Join(dir, ".sim.env"))
+	first := envFile(t, dir)
 	if err := setup([]string{"-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	second, _ := readEnvFile(filepath.Join(dir, ".sim.env"))
+	second := envFile(t, dir)
 	if first["SIM_WEBHOOK_SECRET"] == "" || first["SIM_WEBHOOK_SECRET"] != second["SIM_WEBHOOK_SECRET"] || first["SIM_ADMIN_PASSWORD"] != second["SIM_ADMIN_PASSWORD"] {
 		t.Fatal("re-running setup must keep the secrets")
 	}
