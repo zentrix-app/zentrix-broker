@@ -195,6 +195,7 @@ func TestPG_StatementHistory(t *testing.T) {
 		{StatementDate: "2026-10-06", Status: entity.StatementFailed, ReceivedAt: today.Add(time.Hour)},
 		{StatementDate: "2026-10-07", Status: entity.StatementProcessed, ReceivedAt: today.Add(-48 * time.Hour)},
 		{StatementDate: "2026-10-07", Status: entity.StatementPartial, ReceivedAt: today.Add(-24 * time.Hour)},
+		{StatementDate: "2026-10-08", Status: entity.StatementProcessed, ReceivedAt: today.Add(-24*time.Hour - time.Second)},
 	} {
 		rec.TenantID, rec.Source = tenant, entity.StatementSourcePull
 		if err := store.RecordStatement(ctx, &rec); err != nil {
@@ -205,7 +206,8 @@ func TestPG_StatementHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 10-04 has no data yet and 10-05 was partial yesterday: both are pulled. 10-06 already had today's retry.
+	// 10-04 has no data yet, 10-05 was partial yesterday and 10-08 came before its day was over: all are pulled. 10-06
+	// already had today's retry.
 	if earliest != "2026-09-20" || len(done) != 4 || !done["2026-10-02"] || !done["2026-10-03"] || !done["2026-10-06"] || !done["2026-10-07"] {
 		t.Fatalf("earliest %q done %v", earliest, done)
 	}

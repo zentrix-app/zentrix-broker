@@ -136,8 +136,7 @@ func LoadConfig() *Config {
 	if webhookEnv == "" {
 		singleSecret := os.Getenv("BROKER_WEBHOOK_SECRET")
 		if singleSecret != "" {
-			brokerCode := strings.ToLower(getEnv("BROKER_CODE", "sim"))
-			tenantID := getEnv("TENANT_ID", "00000000-0000-0000-0000-000000005101")
+			brokerCode, tenantID := singleBroker("BROKER_WEBHOOK_SECRET")
 			webhookEnv = fmt.Sprintf("%s:%s:%s", brokerCode, tenantID, singleSecret)
 		}
 	}
@@ -152,8 +151,7 @@ func LoadConfig() *Config {
 		singleURL := os.Getenv("BROKER_STATEMENT_URL")
 		singleToken := os.Getenv("BROKER_STATEMENT_TOKEN")
 		if singleURL != "" && singleToken != "" {
-			brokerCode := strings.ToLower(getEnv("BROKER_CODE", "sim"))
-			tenantID := getEnv("TENANT_ID", "00000000-0000-0000-0000-000000005101")
+			brokerCode, tenantID := singleBroker("BROKER_STATEMENT_URL")
 			statementEnv = fmt.Sprintf("%s|%s|%s|%s", brokerCode, tenantID, singleURL, singleToken)
 		}
 	}
@@ -345,4 +343,13 @@ func splitNonEmpty(value string) []string {
 		}
 	}
 	return result
+}
+
+// singleBroker returns the broker a single-broker variable belongs to; guessing one could credit the wrong tenant.
+func singleBroker(usedBy string) (code, tenantID string) {
+	code, tenantID = strings.ToLower(os.Getenv("BROKER_CODE")), os.Getenv("TENANT_ID")
+	if code == "" || tenantID == "" {
+		log.Fatalf("%s needs BROKER_CODE and TENANT_ID", usedBy)
+	}
+	return code, tenantID
 }

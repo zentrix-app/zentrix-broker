@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Client, Account, WebhookLogItem } from '../../types';
 import { Place, TierFields } from '../users/TierFields';
 import { ApiError, api } from '../../lib/api';
+import { pushProblem } from '../../lib/format';
 import { IS_OPERATOR } from '../../lib/mode';
 import { Wallet, Plus, ShieldCheck } from 'lucide-react';
 
@@ -29,7 +30,9 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
   const [currency, setCurrency] = useState<'USD' | 'USC'>('USD');
   const [isPartner, setIsPartner] = useState(currentClient?.is_partner ?? false);
   const [partnerCode, setPartnerCode] = useState(currentClient?.partner_code ?? '');
-  const [place, setPlace] = useState<Place>({ tier: currentClient?.tier ?? '', parent: currentClient?.parent_client_id ?? '' });
+  // Set once the operator changes it: a place that was only read here may be older than the stored one.
+  const [newPlace, setNewPlace] = useState<Place | null>(null);
+  const place: Place = newPlace ?? { tier: currentClient?.tier ?? '', parent: currentClient?.parent_client_id ?? '' };
   const [loading, setLoading] = useState(false);
 
   const handleOpenAccount = async (e: React.FormEvent) => {
@@ -80,10 +83,10 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
         name: currentClient.name,
         is_partner: isPartner,
         partner_code: partnerCode,
-        tier: place.tier,
-        parent_client_id: place.parent,
+        ...(newPlace && { tier: newPlace.tier, parent_client_id: newPlace.parent }),
         push: true,
       });
+      setNewPlace(null);
       onClientUpdated();
 
       if (res.webhook) {
@@ -97,7 +100,11 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
           error: res.webhook.error,
         });
       }
-      alert('Đã cập nhật khách hàng & bắn Webhook thành công!');
+      alert(
+        res.webhook?.delivered
+          ? 'Đã cập nhật khách hàng & bắn Webhook thành công!'
+          : `Đã lưu ở sàn nhưng Zentrix chưa nhận (${pushProblem(res.webhook)}). Thông tin này sẽ được gửi lại cùng webhook tiếp theo.`,
+      );
     } catch (err: any) {
       alert('Lỗi cập nhật: ' + err.message);
     } finally {
@@ -236,7 +243,7 @@ export const PersonalArea: React.FC<PersonalAreaProps> = ({
                   clients={clients}
                   clientId={currentClient.client_id}
                   value={place}
-                  onChange={setPlace}
+                  onChange={setNewPlace}
                   labelClassName="text-xs text-[#848E9C] block mb-1"
                   selectClassName="w-full bg-[#131722] border border-[#282F3D] rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-exness-yellow"
                 />

@@ -6,34 +6,30 @@ import { Place, TierFields } from './TierFields';
 import { IconButton, PrimaryButton, SecondaryButton } from '../ui';
 
 interface Props {
-  open: boolean;
+  /** Where the new client starts in the tree. */
+  place: Place;
   clients: Client[];
   onClose: () => void;
   onCreated: (client: Client, webhook?: PushResult) => void;
 }
 
-const noPlace: Place = { tier: '', parent: '' };
-
 const inputCls = 'h-9 w-full rounded-lg border border-line bg-bg px-2.5 text-sm placeholder:text-muted';
 
-export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onCreated }) => {
+export const CreateClientModal: React.FC<Props> = ({ place: start, clients, onClose, onCreated }) => {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [isPartner, setIsPartner] = useState(false);
   const [partnerCode, setPartnerCode] = useState('');
-  const [place, setPlace] = useState<Place>(noPlace);
+  const [place, setPlace] = useState<Place>(start);
   const [openAccount, setOpenAccount] = useState<'USD' | 'USC' | ''>('USD');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [onClose]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +38,7 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
     try {
       const res = await api.createClient({
         email: email.trim(),
-        name: name.trim() || email.trim(),
+        name: name.trim(),
         is_partner: isPartner,
         partner_code: isPartner ? partnerCode.trim() : '',
         tier: place.tier,
@@ -50,15 +46,9 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
         open_account: openAccount,
         push: true,
       });
-      setEmail('');
-      setName('');
-      setIsPartner(false);
-      setPartnerCode('');
-      setPlace(noPlace);
       onCreated(res.client, res.webhook);
     } catch (err) {
       setError((err as Error).message);
-    } finally {
       setBusy(false);
     }
   };
@@ -80,12 +70,13 @@ export const CreateClientModal: React.FC<Props> = ({ open, clients, onClose, onC
         </div>
         <div className="space-y-4 px-5 py-4">
           <label className="block">
-            <span className="mb-1.5 block text-[13px] font-medium">Email</span>
-            <input type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="trader@example.com" className={inputCls} />
+            <span className="mb-1.5 block text-[13px] font-medium">Họ tên</span>
+            <input required autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nguyễn Văn A" className={inputCls} />
           </label>
           <label className="block">
-            <span className="mb-1.5 block text-[13px] font-medium">Họ tên</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nguyễn Văn A" className={inputCls} />
+            <span className="mb-1.5 block text-[13px] font-medium">Email (không bắt buộc)</span>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="trader@example.com" className={inputCls} />
+            <span className="mt-1.5 block text-xs text-muted">Để trống nếu là người mô phỏng. Người đó vẫn giao dịch được ở đây nhưng không đăng nhập được.</span>
           </label>
           <label className="flex items-center gap-2.5">
             <input type="checkbox" checked={isPartner} onChange={(e) => setIsPartner(e.target.checked)} className="size-4 accent-[rgb(var(--primary))]" />

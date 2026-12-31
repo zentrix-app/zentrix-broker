@@ -1,3 +1,5 @@
+import type { PushResult } from '../types';
+
 const formatters = new Map<number, Intl.NumberFormat>();
 
 /** Formats with fixed decimals and thousands separators: 10,248.60 */
@@ -41,6 +43,9 @@ export function fmtTime(iso?: string): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+/** Why Zentrix did not take a webhook. */
+export const pushProblem = (r: PushResult): string => r.error || `HTTP ${r.status}`;
 
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/);

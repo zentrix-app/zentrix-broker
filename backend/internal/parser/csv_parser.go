@@ -34,7 +34,7 @@ type csvColumnIndices struct {
 // Account, ticket, symbol, lots, close time and rebate columns are required:
 // a missing value is an error, never a default, because the close time decides
 // the commission % and the lots/symbol are shown to users. Times without a
-// zone are read as UTC.
+// zone are read as UTC. The currency stays empty when the file does not name it.
 func ParseBrokerCSV(r io.Reader) ([]entity.TradeLine, error) {
 	reader := csv.NewReader(r)
 	reader.TrimLeadingSpace = true
@@ -127,11 +127,6 @@ func parseTradeRow(record []string, cols csvColumnIndices, lineNum int) (*entity
 		return nil, fmt.Errorf("rebate amount out of range at line %d", lineNum)
 	}
 
-	currency := strings.ToUpper(getRecordField(record, cols.currency))
-	if currency == "" {
-		currency = "USD"
-	}
-
 	return &entity.TradeLine{
 		AccountNumber:  account,
 		Ticket:         ticket,
@@ -139,7 +134,7 @@ func parseTradeRow(record []string, cols csvColumnIndices, lineNum int) (*entity
 		Lots:           lots,
 		CloseTime:      closeTime,
 		RebateAmount:   rebate,
-		RebateCurrency: currency,
+		RebateCurrency: strings.ToUpper(getRecordField(record, cols.currency)),
 	}, nil
 }
 

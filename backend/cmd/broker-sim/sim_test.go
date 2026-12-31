@@ -25,6 +25,8 @@ const testRedirect = "http://localhost:3000/auth/sso/callback"
 type harness struct {
 	sim      *httptest.Server
 	zentrix  *httptest.Server // stands in for broker-svc's webhook endpoint
+	down     bool             // it answers 503
+	refuse   string           // it refuses events whose data has this text
 	received []brokerv1.WebhookEnvelope
 	state    *State
 	broker   *Broker
@@ -50,8 +52,20 @@ func newHarness(t *testing.T) *harness {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if h.down {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"success": false})
+			return
+		}
 		h.received = append(h.received, env)
-		writeJSON(w, http.StatusOK, map[string]int{"accepted": len(env.Events)})
+		refused := []map[string]string{}
+		for _, e := range env.Events {
+			if h.refuse != "" && strings.Contains(string(e.Data), h.refuse) {
+				refused = append(refused, map[string]string{"kind": e.EventType, "ref": e.EventID, "reason": "bad line"})
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{
+			"accepted": len(env.Events) - len(refused), "rejected": len(refused), "errors": refused,
+		}})
 	}))
 	t.Cleanup(h.zentrix.Close)
 
@@ -237,6 +251,10 @@ func TestSeedMovesOnlyConfiguredEmails(t *testing.T) {
 	if *placed != old {
 		t.Fatalf("client %+v, want %+v", *placed, old)
 	}
+	h.broker.seedEmails = map[string]string{"sim-minh": "Lan@example.com"}
+	if status := h.status(t, "/sim/seed", nil); status == http.StatusOK {
+		t.Fatal("seeding gave one email to two clients")
+	}
 	h.broker.seedEmails = map[string]string{"sim-minh": "minh@inbox.example"}
 	h.post(t, "/sim/seed", nil)
 	want := old
@@ -294,7 +312,18 @@ func TestDroppedWebhookIsRecoveredByStatementWithClawback(t *testing.T) {
 	if delivered == nil || !delivered.RebateAmount.Equal(decimal.RequireFromString("1000")) {
 		t.Fatalf("125 lots x 8 USD must pay 1000, got %+v", delivered)
 	}
+	h.broker.now = func() time.Time { return time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC) }
+	for _, bad := range []string{"2026-10-21", "2026-02-30", "22/10/2026"} {
+		if status := h.status(t, "/sim/clawbacks", map[string]any{"ticket": delivered.Ticket, "amount": "200", "statement_date": bad}); status != http.StatusBadRequest {
+			t.Fatalf("clawback dated %s: %d", bad, status)
+		}
+	}
 	h.post(t, "/sim/clawbacks", map[string]any{"ticket": delivered.Ticket, "amount": "200", "statement_date": day})
+	// Without an amount the next one takes what is left.
+	rest := h.post(t, "/sim/clawbacks", map[string]any{"ticket": delivered.Ticket, "statement_date": "2026-10-23"})
+	if got := rest["clawback"].(map[string]any)["amount"]; got != "800" {
+		t.Fatalf("the rest of 1000 after 200 is %v", got)
+	}
 
 	st, status := h.statement(t, day, "tok")
 	if status != http.StatusOK {
@@ -372,15 +401,16 @@ func TestStateSurvivesRestart(t *testing.T) {
 }
 
 func TestSetupKeepsSecretsAndWritesSeed(t *testing.T) {
+	t.Setenv("SIM_OPERATOR_EMAILS", "")
 	dir := t.TempDir()
 	if err := setup([]string{"-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	first, _ := readEnvFile(filepath.Join(dir, ".sim.env"))
+	first := envFile(t, dir)
 	if err := setup([]string{"-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	second, _ := readEnvFile(filepath.Join(dir, ".sim.env"))
+	second := envFile(t, dir)
 	if first["SIM_WEBHOOK_SECRET"] == "" || first["SIM_WEBHOOK_SECRET"] != second["SIM_WEBHOOK_SECRET"] || first["SIM_ADMIN_PASSWORD"] != second["SIM_ADMIN_PASSWORD"] {
 		t.Fatal("re-running setup must keep the secrets")
 	}

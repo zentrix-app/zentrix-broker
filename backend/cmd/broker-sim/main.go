@@ -110,23 +110,30 @@ func serve() error {
 	case idp.sendCode == nil:
 		log.Print("sign-in is off: set RESEND_API_KEY to email codes, or SIM_INSECURE_LOGIN=true for local scripts")
 	}
-	if adminToken == "" && !local {
-		log.Print("/sim/* is off: set SIM_ADMIN_TOKEN (>= 32 characters)")
-	}
 	seedEmails, err := parseSeedEmails(os.Getenv("SIM_SEED_EMAILS"))
 	if err != nil {
 		return err
 	}
+	operators, err := parseOperators(os.Getenv("SIM_OPERATOR_EMAILS"))
+	if err != nil {
+		return err
+	}
 	broker := &Broker{
+		operators:      operators,
+		idp:            idp,
 		seedEmails:     seedEmails,
 		adminToken:     adminToken,
 		openControls:   local && adminToken == "",
 		state:          state,
-		webhookURL:     env("SIM_WEBHOOK_URL", "http://localhost:8082/api/v1/brokers/webhooks/sim"),
+		webhookURL:     env("SIM_WEBHOOK_URL", defaultWebhookURL),
 		webhookSecret:  []byte(secret),
 		statementToken: token,
 		http:           &http.Client{Timeout: 30 * time.Second},
 		now:            time.Now,
+	}
+
+	if adminToken == "" && len(operators) == 0 && !local {
+		log.Print("/sim/* is off: set SIM_OPERATOR_EMAILS or SIM_ADMIN_TOKEN (>= 32 characters)")
 	}
 
 	mux := http.NewServeMux()

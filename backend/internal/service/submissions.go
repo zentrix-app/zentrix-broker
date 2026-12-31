@@ -104,7 +104,12 @@ func (s *Submissions) Approve(ctx context.Context, sub *entity.Submission, admin
 	if err := json.Unmarshal(payload, &st); err != nil {
 		return nil, fmt.Errorf("stored submission %s: %w", sub.ID, err)
 	}
-	return s.processor.processStatement(ctx, sub.TenantID, &st, entity.StatementSourceUpload, func(ctx context.Context) error {
+	// Handed in before its day was over it may miss lines, however late it is approved.
+	receivedAt := s.processor.now()
+	if day, err := entity.ParseStatementDate(st.StatementDate); err == nil && sub.CreatedAt.Before(day.AddDate(0, 0, 1)) {
+		receivedAt = sub.CreatedAt
+	}
+	return s.processor.processStatement(ctx, sub.TenantID, &st, entity.StatementSourceUpload, receivedAt, func(ctx context.Context) error {
 		return s.review(ctx, sub.ID, entity.SubmissionApproved, "", adminID)
 	}, hooks)
 }

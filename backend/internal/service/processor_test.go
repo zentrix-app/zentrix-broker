@@ -105,6 +105,21 @@ func TestTradeOfUnknownAccountIsKeptForF0(t *testing.T) {
 	}
 }
 
+func TestCSVLineWithoutCurrencyNeedsAKnownAccount(t *testing.T) {
+	p, store, pub := newTestProcessor()
+	ctx := context.Background()
+	if err := p.account(ctx, exness, account("exn-hung", "111", "USD")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.IngestTrades(ctx, exness, []entity.TradeLine{trade("T-1", "999", "50", ""), trade("T-2", "111", "10", "")})
+	if err != nil || res.Accepted != 1 || res.Rejected != 1 || res.Errors[0].Ref != "T-1" || res.Errors[0].Reason != ErrCurrencyMissing.Error() {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if store.Account(exness, "999") != nil || len(pub.Events) != 1 || pub.Events[0].Trade.RebateCurrency != "USD" {
+		t.Fatalf("account %+v, events %+v", store.Account(exness, "999"), pub.Events)
+	}
+}
+
 func TestAccountReportedLaterIsClaimedOnNextTrade(t *testing.T) {
 	p, store, pub := newTestProcessor()
 	ctx := context.Background()
@@ -303,6 +318,7 @@ func TestPullerFetchesYesterdayOnceAfterHour(t *testing.T) {
 		now:         func() time.Time { return now },
 	}
 
+	p.now = puller.now
 	puller.RunOnce(context.Background())
 	if len(calls) != 0 {
 		t.Fatal("must not pull before the configured hour")

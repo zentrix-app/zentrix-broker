@@ -30,6 +30,7 @@ var tenantRoutes = map[string]bool{
 	http.MethodGet + " /api/v1/admin/ingest-failures":          true,
 	http.MethodGet + " /api/v1/brokers/:broker/submissions":    true,
 	http.MethodPost + " /api/v1/brokers/:broker/submissions":   true,
+	http.MethodGet + " /api/v1/brokers/statements/schedule":    true,
 }
 
 // MayCall reports whether the admin's role may reach the route at all; scope is checked by the handler.

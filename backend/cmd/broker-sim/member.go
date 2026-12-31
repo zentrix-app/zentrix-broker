@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/shopspring/decimal"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts/brokerv1"
 )
 
@@ -25,7 +26,7 @@ func (b *Broker) RegisterMember(mux *http.ServeMux, idp *IdP) {
 	my.HandleFunc("GET /my/quotes", b.quotes)
 	my.HandleFunc("GET /my/candles", b.candles)
 	my.HandleFunc("POST /my/accounts", b.memberOpensAccount)
-	my.HandleFunc("GET /my/accounts/{number}", b.ownAccount(b.accountView))
+	my.HandleFunc("GET /my/accounts/{number}", b.ownAccount(b.memberAccount))
 	my.HandleFunc("PUT /my/accounts/{number}/bot", b.ownAccount(b.memberBot))
 	my.HandleFunc("POST /my/positions", b.memberOrder)
 	my.HandleFunc("POST /my/positions/{ticket}/close", b.memberCloses)
@@ -48,6 +49,26 @@ func (b *Broker) ownAccount(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// memberBotView is a bot without the rebate of its trades.
+type memberBotView struct {
+	BotConfig
+	Rebate *decimal.Decimal `json:"rebate,omitempty"` // hides the one of BotConfig; never set
+}
+
+type memberAccountView struct {
+	*AccountView
+	Bot memberBotView `json:"bot"`
+}
+
+func (b *Broker) memberAccount(w http.ResponseWriter, r *http.Request) {
+	v, err := b.state.AccountView(r.PathValue("number"), b.market.Quote)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, memberAccountView{AccountView: v, Bot: memberBotView{BotConfig: v.Bot}})
+}
+
 func (b *Broker) memberOrder(w http.ResponseWriter, r *http.Request) {
 	var req OrderRequest
 	if !decode(w, r, &req) {
@@ -66,12 +87,12 @@ func (b *Broker) memberCloses(w http.ResponseWriter, r *http.Request) {
 		writeTradingError(w, tradingErr("UNKNOWN_POSITION", "position %s is not open", ticket))
 		return
 	}
-	trade, _, err := b.closePosition(r.Context(), ticket, CloseManual, false)
+	trade, err := b.closePosition(r.Context(), ticket, CloseManual, false)
 	if err != nil {
 		writeTradingError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"trade": trade.TradeLine})
+	writeJSON(w, http.StatusOK, map[string]any{"trade": trade.forMember()})
 }
 
 func (b *Broker) memberBot(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +105,12 @@ func (b *Broker) memberBot(w http.ResponseWriter, r *http.Request) {
 		writeTradingError(w, tradingErr("INVALID_BOT", "interval_sec must be at least %d", memberBotInterval))
 		return
 	}
-	b.saveBot(w, r.PathValue("number"), req)
+	cfg, err := b.saveBot(r.PathValue("number"), req)
+	if err != nil {
+		writeTradingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bot": memberBotView{BotConfig: cfg}})
 }
 
 type memberAccountRequest struct {

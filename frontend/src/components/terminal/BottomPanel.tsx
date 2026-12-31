@@ -8,6 +8,12 @@ import { IS_OPERATOR } from '../../lib/mode';
 
 type Tab = 'pos' | 'pending' | 'hist';
 
+/** A pending trade can be sent by hand once a try has failed. */
+const canResend = (t: Trade) => {
+  const status = webhookStatusOf(t);
+  return IS_OPERATOR && status !== 'DELIVERED' && (status !== 'PENDING' || Boolean(t.webhook_error));
+};
+
 export const webhookStatusOf = (t: Trade): WebhookStatus => t.webhook_status ?? (t.webhook_delivered ? 'DELIVERED' : 'DROPPED');
 
 interface Props {
@@ -45,7 +51,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
   const tabs: [Tab, string, number][] = [
     ['pos', 'Vị thế mở', positions?.length ?? 0],
     ['pending', 'Lệnh chờ', 0],
-    ['hist', 'Lịch sử & rebate', history?.length ?? 0],
+    ['hist', IS_OPERATOR ? 'Lịch sử & rebate' : 'Lịch sử', history?.length ?? 0],
   ];
 
   const loading = tab === 'hist' ? history === null : positions === null;
@@ -68,7 +74,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
   } else if (tab === 'pos' && positions!.length === 0) {
     body = <EmptyState icon={ChartCandlestick} title="Chưa có vị thế nào" body="Chọn khối lượng rồi bấm Buy hoặc Sell để mở lệnh đầu tiên trên tài khoản này." />;
   } else if (tab === 'hist' && history!.length === 0) {
-    body = <EmptyState icon={Receipt} title="Chưa có lệnh đóng" body={IS_OPERATOR ? 'Lệnh đóng sẽ hiện ở đây cùng rebate và trạng thái webhook gửi sang Zentrix.' : 'Lệnh đóng sẽ hiện ở đây cùng rebate của từng lệnh.'} />;
+    body = <EmptyState icon={Receipt} title="Chưa có lệnh đóng" body={IS_OPERATOR ? 'Lệnh đóng sẽ hiện ở đây cùng rebate và trạng thái webhook gửi sang Zentrix.' : 'Lệnh đóng sẽ hiện ở đây cùng lãi lỗ của từng lệnh.'} />;
   } else if (tab === 'pos' && mobile) {
     body = (
       <ul className="divide-y divide-line/60">
@@ -113,22 +119,26 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                 <span className="num mt-0.5 block text-xs text-muted">
                   {`#${h.ticket} · ${fmtTime(h.close_time)}`}
                 </span>
-                <span className="mt-1 flex items-center gap-2">
-                  {IS_OPERATOR && <WebhookBadge status={status} error={h.webhook_error} />}
-                  {cb > 0 && <span className="num text-xs text-sell">Clawback −{fmt(cb)}</span>}
-                </span>
+                {IS_OPERATOR && (
+                  <span className="mt-1 flex items-center gap-2">
+                    <WebhookBadge status={status} error={h.webhook_error} />
+                    {cb > 0 && <span className="num text-xs text-sell">Clawback −{fmt(cb)}</span>}
+                  </span>
+                )}
               </span>
               <span className="num text-right text-[13px]">
-                <span className="block font-medium">
-                  <span className="text-xs font-normal text-muted">Rebate </span>
-                  {fmt(h.rebate_amount)}
-                </span>
+                {IS_OPERATOR && (
+                  <span className="block font-medium">
+                    <span className="text-xs font-normal text-muted">Rebate </span>
+                    {fmt(h.rebate_amount)}
+                  </span>
+                )}
                 <span className="block text-xs">
                   <span className="text-muted">P/L </span>
                   <span className={trendClass(trend(h.profit))}>{fmtSigned(h.profit)}</span>
                 </span>
               </span>
-              {IS_OPERATOR && status !== 'DELIVERED' && (
+              {canResend(h) && (
                 <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
               )}
             </li>
@@ -194,7 +204,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
             <th className={th}>Chiều</th>
             <th className={cn(th, 'text-right')}>Lot</th>
             <th className={cn(th, 'text-right')}>P/L ({currency})</th>
-            <th className={cn(th, 'text-right')}>Rebate ({currency})</th>
+            {IS_OPERATOR && <th className={cn(th, 'text-right')}>Rebate ({currency})</th>}
             {IS_OPERATOR && <th className={th}>Webhook</th>}
             <th className={cn(th, 'text-right')}>Mở → Đóng</th>
             <th className={th}>Đóng lúc</th>
@@ -220,10 +230,12 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                 </td>
                 <td className={cn(td, 'text-right')}>{fmt(h.lots)}</td>
                 <td className={cn(td, 'text-right', trendClass(trend(h.profit)))}>{fmtSigned(h.profit)}</td>
-                <td className={cn(td, 'text-right font-medium')}>
-                  {fmt(h.rebate_amount)}
-                  {cb > 0 && <span className="block text-xs font-normal text-sell">Clawback −{fmt(cb)}</span>}
-                </td>
+                {IS_OPERATOR && (
+                  <td className={cn(td, 'text-right font-medium')}>
+                    {fmt(h.rebate_amount)}
+                    {cb > 0 && <span className="block text-xs font-normal text-sell">Clawback −{fmt(cb)}</span>}
+                  </td>
+                )}
                 {IS_OPERATOR && (
                   <td className={td}>
                     <WebhookBadge status={status} error={h.webhook_error} />
@@ -234,7 +246,7 @@ export const BottomPanel: React.FC<Props> = ({ positions, history, clawbacks, qu
                 </td>
                 <td className={cn(td, 'text-muted')}>{fmtTime(h.close_time)}</td>
                 <td className="sticky right-0 bg-surface px-2 py-1 group-hover:bg-[#21252d]">
-                  {IS_OPERATOR && status !== 'DELIVERED' && (
+                  {canResend(h) && (
                     <IconButton icon={Send} label={`Gửi lại webhook ${h.ticket}`} disabled={busy === h.ticket} onClick={() => run(h.ticket, onResend)} />
                   )}
                 </td>

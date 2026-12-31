@@ -3,7 +3,6 @@ package http
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -64,42 +63,49 @@ type BrokerSummaryDTO struct {
 	Wallets    []string `json:"wallets"`
 }
 
-// ListBrokers handles GET /api/v1/brokers
+// ListBrokers handles GET /api/v1/brokers: the broker of this deployment, or none when BROKER_CODE is unset or unknown.
 func (h *BrokerHandler) ListBrokers(c echo.Context) error {
-	brokerName := os.Getenv("BROKER_NAME")
-	if brokerName == "" {
-		brokerName = "Zentrix Exchange"
-	}
-	brokerCode := strings.ToLower(os.Getenv("BROKER_CODE"))
-	if brokerCode == "" {
-		brokerCode = "sim"
-	}
-	tenantID := os.Getenv("TENANT_ID")
-	if tenantID == "" {
-		tenantID = "00000000-0000-0000-0000-000000005101"
-	}
-	isActive := true
-	if tID, active, ok := h.brokers.Tenant(brokerCode); ok {
-		tenantID, isActive = tID.String(), active
-	}
-	wh := fmt.Sprintf("/api/v1/brokers/webhooks/%s", brokerCode)
-
-	brokers := []BrokerSummaryDTO{
-		{
-			BrokerID:   tenantID,
-			Name:       brokerName,
-			Slug:       brokerCode,
-			WebhookURL: &wh,
-			IsActive:   isActive,
+	brokers := []BrokerSummaryDTO{}
+	code := strings.ToLower(strings.TrimSpace(os.Getenv("BROKER_CODE")))
+	if tenantID, active, ok := h.brokers.Tenant(code); code != "" && ok {
+		name := os.Getenv("BROKER_NAME")
+		if name == "" {
+			name = code
+		}
+		webhookURL := "/api/v1/brokers/webhooks/" + code
+		brokers = append(brokers, BrokerSummaryDTO{
+			BrokerID:   tenantID.String(),
+			Name:       name,
+			Slug:       code,
+			WebhookURL: &webhookURL,
+			IsActive:   active,
 			Wallets:    []string{},
-		},
+		})
 	}
 	return response.Success(c, http.StatusOK, "brokers retrieved", brokers)
 }
 
+// StatementScheduleDTO is when statements are pulled without anyone asking.
+type StatementScheduleDTO struct {
+	PullHourUTC int `json:"pull_hour_utc" example:"2"`
+}
+
+// StatementSchedule handles GET /api/v1/brokers/statements/schedule
+// @Summary Daily Statement Pull Hour
+// @Description The UTC hour from which the previous day's statement of every broker is pulled.
+// @Tags Brokers
+// @Produce json
+// @Success 200 {object} response.ResponseModel{data=StatementScheduleDTO} "statement schedule retrieved"
+// @Failure 401 {object} response.ResponseModel "Admin token required"
+// @Security BearerAuth
+// @Router /brokers/statements/schedule [get]
+func (h *BrokerHandler) StatementSchedule(c echo.Context) error {
+	return response.Success(c, http.StatusOK, "statement schedule retrieved", StatementScheduleDTO{PullHourUTC: h.puller.PullHourUTC})
+}
+
 // UploadCSVReport handles POST /api/v1/brokers/reports/csv
 // @Summary Upload Broker CSV Report
-// @Description SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (default USD).
+// @Description SUPER_ADMIN only: the file credits member balances. Upload of a trade report. Required columns: account, ticket, symbol, lots, close_time (UTC), rebate; optional currency (USD when empty, required for an account Zentrix does not know yet).
 // @Tags Brokers
 // @Accept mpfd
 // @Produce json

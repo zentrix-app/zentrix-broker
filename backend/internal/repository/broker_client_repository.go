@@ -23,9 +23,8 @@ const (
 	`
 
 	// Runs after the upsert, which locked the row: reported_at = $3 means this line is the newest report.
-	// $8 is the rank of the tree report. A repeated position without its own tier_since ($7) keeps the stored one. An F0
-	// named again after another client took the place is a change, although his own row reads the same. A new name of a placed
-	// client is sent on too; an F0 claim is not made again by a line that has no tier.
+	// $8 is the rank of the tree report. A repeated position without its own tier_since ($7) keeps the stored one. A new
+	// name of a placed client is sent on too.
 	queryBrokerClientPlace = `
 		UPDATE broker_clients c SET
 			display_name     = CASE WHEN c.reported_at = $3 THEN COALESCE($4::varchar, c.display_name) ELSE c.display_name END,
@@ -39,15 +38,10 @@ const (
 			SELECT newest, newest AND (
 				tier IS DISTINCT FROM $5 OR parent_client_id IS DISTINCT FROM $6
 				OR ($7::timestamptz IS NOT NULL AND tier_since IS DISTINCT FROM $7)
-				OR ($5 = 'F0' AND EXISTS (
-					SELECT 1 FROM broker_clients o
-					WHERE o.tenant_id = $1 AND o.tier = 'F0' AND o.external_client_id <> $2
-					  AND o.tier_reported_at >= stored.tier_reported_at AND o.tier_reported_at < $8
-				))
 			) AS changed,
-			$4::varchar IS NOT NULL AND reported_at = $3 AND display_name IS DISTINCT FROM $4 AND tier IS NOT NULL AND (newest OR tier <> 'F0') AS renamed
+			$4::varchar IS NOT NULL AND reported_at = $3 AND display_name IS DISTINCT FROM $4 AND tier IS NOT NULL AS renamed
 			FROM (
-				SELECT tier, parent_client_id, tier_since, tier_reported_at, reported_at, display_name,
+				SELECT tier, parent_client_id, tier_since, reported_at, display_name,
 				       $5::varchar IS NOT NULL AND COALESCE(tier_reported_at <= $8, TRUE) AS newest
 				FROM broker_clients WHERE tenant_id = $1 AND external_client_id = $2
 			) stored

@@ -85,6 +85,73 @@ func TestTreeTravelsByWebhookPushAllAndStatement(t *testing.T) {
 	}
 }
 
+func TestAnUndeliveredMoveGoesBeforeTheNextTrade(t *testing.T) {
+	h := newHarness(t)
+	h.post(t, "/sim/seed", nil)
+	h.post(t, "/sim/clients", map[string]any{"client_id": "sim-an", "tier": "F0"})
+	move := map[string]any{"client_id": "sim-lan", "email": "lan@example.com", "name": "Lan", "tier": "F1", "parent_client_id": "sim-an"}
+	h.down = true
+	if out := h.post(t, "/sim/clients", move); out["webhook"].(map[string]any)["delivered"] != false {
+		t.Fatalf("webhook %v", out["webhook"])
+	}
+	move["name"] = "Lan Anh"
+	h.post(t, "/sim/clients", move)
+	again, err := LoadState(h.state.path)
+	if err != nil || again.Undelivered["sim-lan"] == 0 {
+		t.Fatalf("a restart forgets the move: %v %v", again.Undelivered, err)
+	}
+
+	h.down = false
+	sent := len(h.received)
+	trade := map[string]any{"account_number": accountOf(t, h, "sim-hung")}
+	h.post(t, "/sim/trades", trade)
+	events := h.received[sent].Events
+	if c := h.lastClients(t)["sim-lan"]; len(events) != 2 || events[0].EventType != brokerv1.EventClientUpsert || placeOf(c) != "F1/sim-an" || c.Name != "Lan Anh" {
+		t.Fatalf("events %+v", events)
+	}
+	h.post(t, "/sim/trades", trade)
+	if events := h.received[sent+1].Events; len(events) != 1 {
+		t.Fatalf("a delivered client was sent again: %+v", events)
+	}
+
+	// A full webhook has no room for him: he goes ahead in his own.
+	h.down = true
+	h.post(t, "/sim/clients", move)
+	h.down = false
+	sent = len(h.received)
+	trade["count"] = brokerv1.MaxWebhookEvents
+	h.post(t, "/sim/trades", trade)
+	if len(h.received) != sent+2 || len(h.received[sent].Events) != 1 || len(h.received[sent+1].Events) != brokerv1.MaxWebhookEvents {
+		t.Fatalf("%d webhooks", len(h.received)-sent)
+	}
+}
+
+func TestARefusedLineIsNotDeliveredAndBlocksNothing(t *testing.T) {
+	h := newHarness(t)
+	h.post(t, "/sim/seed", nil)
+	h.refuse = "sim-mai"
+	mai := h.post(t, "/sim/clients", map[string]any{"client_id": "sim-mai", "email": "mai@example.com", "name": "Mai"})
+	if w := mai["webhook"].(map[string]any); w["status"] != float64(http.StatusOK) || w["delivered"] != false || w["error"] != "bad line" {
+		t.Fatalf("webhook %v", w)
+	}
+	if log := h.webhooks(t).Deliveries[0]; log.Outcome != DeliveryFailed || log.Error != "bad line" {
+		t.Fatalf("logged %+v", log)
+	}
+	out := h.post(t, "/sim/trades", map[string]any{"account_number": accountOf(t, h, "sim-hung")})
+	if tr := h.state.Trades[0]; out["webhook"].(map[string]any)["delivered"] != true || tr.WebhookStatus != WebhookDelivered {
+		t.Fatalf("webhook %v, trade %+v", out["webhook"], tr)
+	}
+	if h.state.Undelivered["sim-mai"] == 0 || len(h.state.Undelivered) != 1 {
+		t.Fatalf("undelivered %v", h.state.Undelivered)
+	}
+
+	h.refuse = "EURUSD"
+	h.post(t, "/sim/trades", map[string]any{"account_number": accountOf(t, h, "sim-hung"), "symbol": "EURUSD"})
+	if tr := h.state.Trades[1]; tr.WebhookStatus != WebhookFailed || tr.WebhookError != "bad line" || len(h.state.Undelivered) != 0 {
+		t.Fatalf("trade %+v, undelivered %v", tr, h.state.Undelivered)
+	}
+}
+
 func TestF0sStandSideBySide(t *testing.T) {
 	h := newHarness(t)
 	h.post(t, "/sim/seed", nil)

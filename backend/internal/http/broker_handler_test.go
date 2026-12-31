@@ -43,7 +43,7 @@ func setupTestApp(t *testing.T) *echo.Echo {
 	testPub = testutil.NewMockPublisher()
 	log := logger.NewZapLogger(logger.InitLogger(logger.LoggerConfig{Level: "info", Stdout: false}))
 	processor := service.NewProcessor(testStore, testPub, log)
-	puller := &service.StatementPuller{Processor: processor}
+	puller := &service.StatementPuller{Processor: processor, PullHourUTC: 5}
 	brokers := registry.New(&config.Config{
 		Webhooks: testWebhooks,
 		Tenants:  map[string]uuid.UUID{"exness": exnessTenant, "xm": xmTenant},
@@ -231,6 +231,7 @@ func TestAdminRoutesRequireAdmin(t *testing.T) {
 		{"POST", "/api/v1/brokers/exness/statements/pull?date=2026-10-22"},
 		{"POST", "/api/v1/brokers/exness/submissions"},
 		{"GET", "/api/v1/brokers/exness/submissions"},
+		{"GET", "/api/v1/brokers/statements/schedule"},
 		{"POST", "/api/v1/brokers/submissions/00000000-0000-0000-0000-00000000e001/approve"},
 		{"POST", "/api/v1/brokers/submissions/00000000-0000-0000-0000-00000000e001/reject"},
 		{"POST", "/api/v1/brokers/ingest-failures/00000000-0000-0000-0000-00000000e001/retry"},
@@ -345,6 +346,25 @@ func TestUploadsRequireSuperAdminBeforeReadingTheBody(t *testing.T) {
 			if resp := testRequest(e, req); resp.StatusCode != http.StatusForbidden {
 				t.Errorf("%s %s: status %d", name, path, resp.StatusCode)
 			}
+		}
+	}
+}
+
+func TestStatementScheduleReportsTheConfiguredHour(t *testing.T) {
+	resp := testRequest(setupTestApp(t), adminRequest(t, "GET", "/api/v1/brokers/statements/schedule", nil, testKeys.AdminToken(t)))
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(raw, []byte(`"pull_hour_utc":5`)) {
+		t.Fatalf("status %d body %s", resp.StatusCode, raw)
+	}
+}
+
+func TestListBrokersNeverInventsOne(t *testing.T) {
+	for code, want := range map[string]string{"": `"data":[]`, "ghost": `"data":[]`, "exness": `"brokerId":"` + exnessTenant.String() + `"`} {
+		t.Setenv("BROKER_CODE", code)
+		t.Setenv("BROKER_NAME", "")
+		raw, _ := io.ReadAll(testRequest(setupTestApp(t), httptest.NewRequest("GET", "/api/v1/brokers", nil)).Body)
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Errorf("BROKER_CODE=%q: %s, want %s", code, raw, want)
 		}
 	}
 }

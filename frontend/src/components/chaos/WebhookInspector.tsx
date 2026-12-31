@@ -10,6 +10,7 @@ const SOURCES: Record<string, string> = {
   bot: 'Bot',
   sl: 'Chạm SL',
   tp: 'Chạm TP',
+  close: 'Đóng lệnh',
   resend: 'Gửi lại',
   'push-all': 'Push all',
   seed: 'Seed',

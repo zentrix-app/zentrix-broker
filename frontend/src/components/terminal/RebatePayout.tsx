@@ -154,6 +154,9 @@ export const RebatePayout: React.FC<Props> = ({ client, disabled }) => {
           <ExternalLink className="size-3" />
         </a>
       </div>
+      <p className="mt-3 text-pretty rounded-lg bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
+        Nút này trả toàn bộ rebate thẳng cho client, bỏ qua đối soát của Zentrix, nên đừng dùng khi test luồng F0/F1/F2.
+      </p>
 
       {sum ? (
         <>

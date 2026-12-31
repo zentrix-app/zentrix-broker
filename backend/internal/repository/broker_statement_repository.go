@@ -16,6 +16,7 @@ const (
 			lines_total, lines_accepted, lines_rejected, error, received_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`
+	// A statement received before its UTC day was over may miss lines, so it does not count as the final one.
 	queryBrokerStatementHistory = `
 		SELECT
 			(SELECT to_char(MIN(statement_date), 'YYYY-MM-DD') FROM broker_statements WHERE tenant_id = $1),
@@ -23,7 +24,7 @@ const (
 				SELECT to_char(statement_date, 'YYYY-MM-DD') FROM broker_statements
 				WHERE tenant_id = $1 AND statement_date >= $2::date
 				GROUP BY statement_date
-				HAVING bool_or(status = 'PROCESSED')
+				HAVING bool_or(status = 'PROCESSED' AND received_at >= (statement_date + 1)::timestamp AT TIME ZONE 'UTC')
 				    OR (bool_or(status = 'PARTIAL') AND bool_or(received_at >= $3 AND (source = 'PULL' OR status = 'PARTIAL')))
 			)
 	`
@@ -33,7 +34,7 @@ const (
 type BrokerStatementRepository interface {
 	RecordStatement(ctx context.Context, rec *entity.StatementRecord) error
 	// StatementHistory returns the tenant's earliest statement_date ("" if none) and the dates since from that need no
-	// pull: PROCESSED ones, and PARTIAL ones already tried since today.
+	// pull: those PROCESSED after their day was over, and PARTIAL ones already tried since today.
 	StatementHistory(ctx context.Context, tenantID uuid.UUID, from string, today time.Time) (string, map[string]bool, error)
 }
 

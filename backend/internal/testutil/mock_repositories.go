@@ -201,6 +201,9 @@ func (s *MockStore) RecordStatement(_ context.Context, rec *entity.StatementReco
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rec.ReceivedAt.IsZero() {
+		rec.ReceivedAt = time.Now().UTC()
+	}
 	s.statements = append(s.statements, *rec)
 	return nil
 }
@@ -225,7 +228,13 @@ func (s *MockStore) StatementHistory(_ context.Context, tenantID uuid.UUID, from
 		}
 		switch isPartial := rec.Status == entity.StatementPartial; {
 		case rec.Status == entity.StatementProcessed:
-			done[rec.StatementDate] = true
+			day, err := time.Parse(time.DateOnly, rec.StatementDate)
+			if err != nil {
+				return "", nil, err
+			}
+			if !rec.ReceivedAt.Before(day.AddDate(0, 0, 1)) {
+				done[rec.StatementDate] = true
+			}
 		case isPartial || rec.Source == entity.StatementSourcePull:
 			partial[rec.StatementDate] = partial[rec.StatementDate] || isPartial
 			tried[rec.StatementDate] = tried[rec.StatementDate] || !rec.ReceivedAt.Before(today)

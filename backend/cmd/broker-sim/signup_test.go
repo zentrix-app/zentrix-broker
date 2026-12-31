@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"github.com/zentrix-app/zentrix-broker/pkg/core/contracts/brokerv1"
 )
 
@@ -171,8 +172,12 @@ func TestSignUpThroughZentrixThenOneClick(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), "Lê Văn C") {
 		t.Fatalf("GET must ask first, never sign in by itself: %d", resp.StatusCode)
 	}
-	if status, _, loc := v.form(t, "/authorize", with(oidcFields(), "continue", "1")); status != http.StatusFound || !strings.HasPrefix(loc, testRedirect) {
+	if status, _, loc := v.form(t, "/authorize", with(oidcFields(), "continue", c.ClientID)); status != http.StatusFound || !strings.HasPrefix(loc, testRedirect) {
 		t.Fatalf("continue: %d %s", status, loc)
+	}
+	// A page that still shows somebody else does not sign this one in.
+	if status, body, loc := v.form(t, "/authorize", with(oidcFields(), "continue", "sim-lan")); status != http.StatusConflict || loc != "" || !strings.Contains(body, "Lê Văn C") {
+		t.Fatalf("continue as somebody else: %d %s", status, loc)
 	}
 	// Someone else on the same computer can still use his own email.
 	if status, body, _ := v.form(t, "/authorize", with(oidcFields(), "other", "1")); status != http.StatusOK || !strings.Contains(body, `name="email"`) {
@@ -245,8 +250,23 @@ func TestCustomersReachOnlyTheirOwnAccounts(t *testing.T) {
 			t.Errorf("%s: %d %v", name, status, out)
 		}
 	}
-	if status, out := b.api(t, http.MethodPost, "/my/positions/"+ticket+"/close", nil); status != http.StatusOK {
-		t.Fatalf("own close: %d %v", status, out)
+	status, closed := b.api(t, http.MethodPost, "/my/positions/"+ticket+"/close", nil)
+	if status != http.StatusOK {
+		t.Fatalf("own close: %d %v", status, closed)
+	}
+	if _, err := h.state.AddClawback(ticket, decimal.NewFromInt(1), "SCALPING", "2026-10-22"); err != nil {
+		t.Fatal(err)
+	}
+	_, hisState := b.api(t, http.MethodGet, "/my/state", nil)
+	_, hisAccount := b.api(t, http.MethodGet, "/my/accounts/"+his, nil)
+	_, hisBot := b.api(t, http.MethodPut, "/my/accounts/"+his+"/bot", bot)
+	if hisAccount["bot"] == nil || hisAccount["balance"] == nil || hisBot["bot"] == nil {
+		t.Fatalf("account %v, bot %v", hisAccount, hisBot)
+	}
+	for name, answer := range map[string]map[string]any{"close": closed, "state": hisState, "account": hisAccount, "bot": hisBot} {
+		if raw, _ := json.Marshal(answer); strings.Contains(string(raw), "rebate") || strings.Contains(string(raw), "clawback") {
+			t.Errorf("%s shows a customer the rebate: %s", name, raw)
+		}
 	}
 	_, st := a.api(t, http.MethodGet, "/my/state", nil)
 	raw, _ := json.Marshal(st)

@@ -5,14 +5,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestControlsNeedTheOperatorToken(t *testing.T) {
 	const token = "operator-token-for-tests-0123456789"
 	h := newHarness(t)
 	serve := func(adminToken string, open bool) http.Handler {
-		b := *h.broker
-		b.adminToken, b.openControls = adminToken, open
+		b := &Broker{state: h.state, statementToken: "tok", adminToken: adminToken, openControls: open, http: h.zentrix.Client(), now: time.Now}
 		mux := http.NewServeMux()
 		b.Register(mux)
 		return mux

@@ -55,6 +55,7 @@ func newBackfillPuller(t *testing.T, srv *statementServer, now *time.Time) (*Sta
 		PullHourUTC: 2,
 		now:         func() time.Time { return *now },
 	}
+	p.now = puller.now
 	seed := func(rec entity.StatementRecord) {
 		rec.TenantID = exness
 		_ = store.RecordStatement(context.Background(), &rec)
@@ -87,6 +88,19 @@ func TestPullerBackfillsDaysMissedSinceLastSuccess(t *testing.T) {
 	puller.RunOnce(context.Background())
 	if got := srv.takeCalls(); len(got) != 0 {
 		t.Fatalf("processed days must not be pulled again, got %v", got)
+	}
+}
+
+func TestPullerTakesADayAgainThatCameEarly(t *testing.T) {
+	srv := &statementServer{}
+	now := time.Date(2026, 10, 23, 3, 0, 0, 0, time.UTC)
+	puller, seed := newBackfillPuller(t, srv, &now)
+	seed(entity.StatementRecord{StatementDate: "2026-10-22", Status: entity.StatementProcessed, ReceivedAt: time.Date(2026, 10, 22, 23, 0, 0, 0, time.UTC)})
+	for _, want := range [][]string{{"2026-10-22"}, {}} {
+		puller.RunOnce(context.Background())
+		if got := srv.takeCalls(); !equalDates(got, want) {
+			t.Fatalf("calls %v, want %v", got, want)
+		}
 	}
 }
 
@@ -146,7 +160,6 @@ func TestPullerRetriesPartialDayOncePerDay(t *testing.T) {
 	srv := &statementServer{fail: map[string]bool{"2026-10-20": true}}
 	now := time.Date(2026, 10, 23, 3, 0, 0, 0, time.UTC)
 	puller, seed := newBackfillPuller(t, srv, &now)
-	puller.Processor.now = puller.now
 	seed(entity.StatementRecord{StatementDate: "2026-10-20", Status: entity.StatementPartial, Source: entity.StatementSourcePull, ReceivedAt: now.Add(-24 * time.Hour)})
 	for _, date := range []string{"2026-10-21", "2026-10-22"} {
 		seed(entity.StatementRecord{StatementDate: date, Status: entity.StatementProcessed})

@@ -29,6 +29,7 @@ func (s *State) Register(email, name string, now time.Time) (c Client, acc *brok
 		delete(s.Clients, c.ClientID)
 		return Client{}, nil, false, err
 	}
+	s.markUndelivered(c.ClientID)
 	return c, acc, true, s.save()
 }
 

@@ -74,9 +74,9 @@ sequenceDiagram
   - **Broker Ingestion Service (`backend/cmd/server`)**: Webhook push endpoint (`POST /api/v1/brokers/webhooks/:broker` with HMAC SHA-256 verification), CSV report upload (`POST /api/v1/brokers/reports/csv`), statement upload/pull (`POST /api/v1/brokers/:broker/statements`, `/pull`), and normalization for MT4 / MT5 / cTrader trades & clawbacks. All non-webhook routes require an admin JWT (`RequireAdminToken`).
   - **Broker Simulator API & OIDC IdP (`backend/cmd/broker-sim`)**: Loopback-only simulator for broker accounts, trades, clawbacks, webhooks, daily statements (`GET /statements` with Bearer token for `broker-svc`, `GET /sim/statements` preview for the Chaos UI), and OpenID Connect SSO (`/authorize`, `/token`, `/jwks`; signing key persisted at `SIM_OIDC_KEY_FILE` or `.sim-oidc-key.pem` next to `SIM_STATE_FILE`). Subcommands: `setup`, `serve` (default), `login <client>`.
     - **Customer accounts**: anyone opens an account at `/login`, or during SSO at `/authorize`, with an email address, the 6-digit code sent to it and a name. A new customer gets an MT5 USD account with 10,000,000 virtual USD and may open up to 5. The sign-in lasts 7 days in an HttpOnly cookie, and Zentrix SSO reuses it with one click. Limits per hour: 5 codes per email, 20 per IP, 40 for known and 40 for new emails.
-    - **Customer API**: `/my/*` takes that cookie and only reaches the customer's own accounts; another account answers `404`. A customer's bot opens an order at most every 10 seconds.
+    - **Customer API**: `/my/*` takes that cookie and only reaches the customer's own accounts; another account answers `404`. It never shows rebates or clawbacks, since those reveal what the F0 above him gets. A customer's bot opens an order at most every 10 seconds.
     - **Demo accounts**: `POST /sim/seed` creates four clients with `@example.com` emails, placed as F0, F1 and two F2. Set `SIM_SEED_EMAILS=sim-minh=<email>,sim-lan=<email>` to send their sign-in codes to real inboxes; seeding again only changes the emails listed there and places those of the four who have no tier yet.
-    - **Security note**: every `/sim/*` route needs `Authorization: Bearer $SIM_ADMIN_TOKEN` (the operator console at `/ops` asks for it once per tab); without the variable they answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
+    - **Security note**: every `/sim/*` route needs somebody who signed in with an email of `SIM_OPERATOR_EMAILS`, or `Authorization: Bearer $SIM_ADMIN_TOKEN` for scripts; `/ops` offers both. A signed-in customer gets `403`, and with neither variable set the routes answer `503`. Only `SIM_INSECURE_LOGIN=true` with no token leaves them open, for a local machine. `broker-sim` binds to loopback only.
 - **Frontend (`frontend/`)**:
   - Exness WebTrader SPA (`https://broker.zentrix.cash` via Cloudflare Workers; `:9101` in dev mode proxying API calls to `http://127.0.0.1:9100`): `/` is the signed-in customer's terminal and Personal Area, `/ops` is the operator console for every client, with rebate payouts and the Chaos Engineering Console.
 
@@ -95,6 +95,9 @@ make build
 # Run unit tests
 make test
 
+# Write .sim.env and .sim-seed.sql for local development, with who may open /ops
+SIM_OPERATOR_EMAILS=you@example.com make sim-setup
+
 # Run Broker Simulator API & IdP (port 9100)
 make run-sim
 
@@ -104,6 +107,29 @@ make run-server
 # Build backend Docker image
 make docker-build
 ```
+
+### Operator access and testing the F0/F1/F2 flow
+
+`make sim-setup` (or `go run ./cmd/broker-sim setup -operators a@x.com,b@x.com`) can be run again at any time. It keeps the secrets, the lines it does not manage (`SIM_SEED_EMAILS`, `SIM_PAYOUT_*`...) and a webhook URL you changed; only the old generated default on port `8000` moves to broker-svc on port `8082`. New operator emails replace the ones in the file; without any, those stay. Restart `make run-sim` afterwards. A webhook URL set in the operator console wins over `SIM_WEBHOOK_URL`.
+
+Open `/ops` in one of two ways:
+
+- **Operator email:** sign in with an email of `SIM_OPERATOR_EMAILS`. The code needs `RESEND_API_KEY`; with `SIM_INSECURE_LOGIN=true` and no key it is written to the log instead (local machine only, off by default).
+- **Token:** `SIM_ADMIN_TOKEN` from `.sim.env`, which setup generates.
+
+To test the whole flow:
+
+1. Run broker-svc (`make run-server`, port `8082`) and the simulator, then create an F0, an F1 under it and an F2 under that F1 in `/ops`, each with an account.
+2. Close trades on their accounts. Zentrix receives them by webhook, or from the daily statement when the webhook was dropped, and books the shares of F0, F1 and F2 as "Chờ đối soát".
+3. In the Zentrix admin, a `SUPER_ADMIN` records the payment that came in from the broker on the settlement, then approves it ("Duyệt và giải ngân"). Only then do the shares become "Khả dụng" for F0, F1 and F2.
+
+> **Warning:** do not use the simulator's own "Trả rebate" for this test. It bypasses Zentrix's settlement and pays the whole rebate of a client straight to that client's wallet, without the F0/F1/F2 split.
+
+Webhook delivery of the simulator:
+
+- Clients and accounts that Zentrix has not taken go ahead of the next webhook, in the order clients, accounts, trades.
+- A trade whose webhook fails by network error, timeout or `5xx` stays `PENDING` and is sent again after 5 seconds, doubling up to 5 minutes, also after a restart. `4xx` and refused lines become `FAILED` and are sent again only on request.
+- A webhook dropped on purpose stays `DROPPED`; the daily statement makes up for it.
 
 ### Broker connections (broker-svc)
 
@@ -132,6 +158,7 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
   | `POST /brokers/reports/csv` | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements` (upload) | yes | no (`403`) | no (`403`) |
   | `POST /brokers/:broker/statements/pull` | yes | yes | no (`403`) |
+  | `GET /brokers/statements/schedule` | yes | yes | yes |
   | `POST /brokers/ingest-failures/:id/retry` | yes | yes | no (`403`) |
   | `POST`, `GET /brokers/:broker/submissions` | yes | yes | yes |
   | `POST /brokers/submissions/:id/approve`, `/reject` | yes | no (`403`) | no (`403`) |
@@ -139,7 +166,7 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
   Uploaded content credits member balances, so only a super admin may supply it. A pull accepts only a broker code and a date; its content comes from the source set in env or, by a super admin, in the broker connection.
 - **Submissions:** a statement handed in through `/submissions` only waits. Approval processes it as an upload, once; rejection lets the broker submit that date again. A date has at most one pending submission, a tenant at most 10, and the date may be at most 90 days old.
 - **Refused lines are kept** in `ingest_failures` with their full content, for statements and webhooks (CSV uploads only report them in the response). Sending the same line again closes the row once it is accepted; an admin can also retry it as stored. A row an admin ignored stays closed while the broker resends identical data.
-- **A `PARTIAL` day is pulled again** once per UTC day while it is within the last 7 days; a `PROCESSED` day never is.
+- **A `PARTIAL` day is pulled again** once per UTC day while it is within the last 7 days; a day whose statement was `PROCESSED` after the day ended (UTC) never is. One received earlier may miss lines, so it is pulled again after the day.
 - **`broker_statements.error`** holds validation messages or a fixed text; database and network causes are only logged, without the statement URL.
 - **Statements and CSV files are all or nothing:** clients, accounts, events, the statement record and the audit row commit in one transaction. If it fails, only a `FAILED` statement row is kept. `statement_date` must be between 2000-01-01 and tomorrow (UTC).
 - **Rebate tree (F0/F1/F2):** it comes only from `tier`, `parent_client_id` and `tier_since` of the client lines. broker-svc stores a real change in `broker_clients` as pending and sends one `broker.tree-events` message per webhook or statement; wallet-svc applies it. The client lines of a webhook commit before its trades. A line ranks by its report time or its explicit `tier_since`, whichever is later, and never overwrites a higher ranked one.
@@ -168,6 +195,7 @@ The operator console can pay a client's unpaid rebate (trades minus clawbacks, i
 | `RESEND_FROM` | Sender, e.g. `Zentrix <no-reply@zentrix.cash>`. The domain must be verified at Resend; the default `onboarding@resend.dev` only reaches the Resend account owner |
 | `EMAIL_ADMIN_URL` | Backend address on the same VPS, `http://127.0.0.1:8000`. The public address answers `404` on this API. Sign-in emails then use the text and sender set on the admin Email page and appear in its history. Empty, or backend down: built-in text |
 | `EMAIL_SERVICE_TOKEN` | Same value as on the backend, at least 32 characters. Set it together with `EMAIL_ADMIN_URL` or leave both empty |
+| `SIM_OPERATOR_EMAILS` | Comma-separated emails that open `/ops` after the usual sign-in code. An operator creates any F0, F1 or F2 and trades for everybody. An operator without a customer account gets one on his first sign-in |
 | `SIM_ADMIN_TOKEN` | Opens `/sim/*` and the operator console at `/ops`, at least 32 characters. vault-watchdog uses it too, to read the payout ledger. The VPS deploy stops without it |
 | `SIM_INSECURE_LOGIN` | `true` accepts `login_hint` (used by `broker-sim login`) without a code, and writes sign-in codes to the log when `RESEND_API_KEY` is empty. Local machine only |
 | `SIM_OIDC_KEY_FILE` | Optional path to persist the OIDC RSA signing key (default: `.sim-oidc-key.pem` next to `SIM_STATE_FILE`) |

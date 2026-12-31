@@ -131,7 +131,7 @@ export const AutoTrade: React.FC<Props> = ({ account, bot, disabled, onSaved }) 
           {running && bot ? (
             <span className="num mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-xs text-ok" title="Đang chạy">
               <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-ok" />
-              {`${bot.trades} lệnh · rebate ${fmt(bot.rebate)} ${account.currency}`}
+              {IS_OPERATOR ? `${bot.trades} lệnh · rebate ${fmt(bot.rebate)} ${account.currency}` : `Đang chạy · ${bot.trades} lệnh`}
             </span>
           ) : (
             <span className="mt-0.5 block text-xs text-muted">Bot tự mở lệnh ngẫu nhiên, giữ một lúc rồi đóng</span>
