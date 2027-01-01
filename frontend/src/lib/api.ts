@@ -145,6 +145,10 @@ export const api = {
     return res.json();
   },
 
+  deleteClient: (clientId: string) => request<unknown>(`/sim/clients/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
+
+  resetAccount: (accountNumber: string) => postJSON<unknown>(`/sim/accounts/${encodeURIComponent(accountNumber)}/reset`),
+
   async createAccount(data: {
     client_id: string;
     platform?: string;

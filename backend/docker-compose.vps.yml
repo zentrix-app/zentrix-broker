@@ -79,6 +79,8 @@ services:
       # Same value as auth-svc in production; without it brokers with secrets in the database stay disabled.
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
       BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
+      # Only these brokers may delete clients and trades from Zentrix; never a real broker.
+      BROKER_TEST_CODES: ${BROKER_TEST_CODES:-sim}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro
@@ -116,6 +118,8 @@ services:
       # Same value as the staging auth-svc; never the production key.
       DATA_ENCRYPTION_KEY: ${STAG_DATA_ENCRYPTION_KEY:-}
       BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
+      # Only these brokers may delete clients and trades from Zentrix; never a real broker.
+      BROKER_TEST_CODES: ${BROKER_TEST_CODES:-sim}
     volumes:
       - ./configs:/app/configs:ro
       - ./keys:/app/.keys:ro

@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Plus, Search, UserPlus, Users } from 'lucide-react';
+import { ChevronRight, Plus, RotateCcw, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { Account, Client } from '../../types';
 import { Place } from './TierFields';
 import { fmt, initials } from '../../lib/format';
-import { Avatar, EmptyState, ErrorBanner, PrimaryButton, SecondaryButton } from '../ui';
+import { Avatar, EmptyState, ErrorBanner, IconButton, PrimaryButton, SecondaryButton } from '../ui';
+import { ConfirmErase } from './ConfirmErase';
 
 interface Props {
   clients: Client[] | null;
@@ -17,6 +18,8 @@ interface Props {
   onPick: (client: Client, account: Account) => void;
   onCreateClient: (place: Place) => void;
   onOpenAccount: (client: Client) => Promise<void>;
+  onDeleteClient: (client: Client) => Promise<void>;
+  onResetAccount: (account: Account) => Promise<void>;
   onRetry: () => void;
 }
 
@@ -52,6 +55,7 @@ function branches(clients: Client[]): Branch[] {
 export const UserPicker: React.FC<Props> = (p) => {
   const [q, setQ] = useState('');
   const [opening, setOpening] = useState<string | null>(null);
+  const [erasing, setErasing] = useState<{ client: Client; account?: Account } | null>(null);
   const term = q.trim().toLowerCase();
   const tree = useMemo(() => branches(p.clients ?? []), [p.clients]);
   const groups = tree
@@ -92,6 +96,7 @@ export const UserPicker: React.FC<Props> = (p) => {
               </div>
             )}
           </div>
+          <IconButton icon={Trash2} label={`Xoá ${c.name}`} className="hover:text-danger" onClick={() => setErasing({ client: c })} />
         </div>
         <div className="flex-1 border-t border-line p-1.5">
           {accs.length === 0 ? (
@@ -115,29 +120,31 @@ export const UserPicker: React.FC<Props> = (p) => {
             </div>
           ) : (
             accs.map((a) => (
-              <button
-                key={a.account_number}
-                type="button"
-                onClick={() => p.onPick(c, a)}
-                className="group flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-hover"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="num text-[13px] font-medium">{`#${a.account_number}`}</span>
-                    {a.status === 'ARCHIVED' && (
-                      <span className="rounded-full bg-surface-2 px-1.5 text-xs leading-4 text-muted">Đã lưu trữ</span>
-                    )}
+              <div key={a.account_number} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => p.onPick(c, a)}
+                  className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-hover"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="num text-[13px] font-medium">{`#${a.account_number}`}</span>
+                      {a.status === 'ARCHIVED' && (
+                        <span className="rounded-full bg-surface-2 px-1.5 text-xs leading-4 text-muted">Đã lưu trữ</span>
+                      )}
+                    </span>
+                    <span className="block text-xs text-muted">
+                      {`${a.platform} · ${a.account_type === 'CENT' ? 'Cent' : 'Standard'} · ${a.currency}`}
+                    </span>
                   </span>
-                  <span className="block text-xs text-muted">
-                    {`${a.platform} · ${a.account_type === 'CENT' ? 'Cent' : 'Standard'} · ${a.currency}`}
+                  <span className="num text-right text-[13px] font-medium">
+                    {fmt(p.balances[a.account_number])}
+                    <span className="block text-xs font-normal text-muted">{a.currency}</span>
                   </span>
-                </span>
-                <span className="num text-right text-[13px] font-medium">
-                  {fmt(p.balances[a.account_number])}
-                  <span className="block text-xs font-normal text-muted">{a.currency}</span>
-                </span>
-                <ChevronRight className="size-4 text-muted group-hover:text-fg" />
-              </button>
+                  <ChevronRight className="size-4 text-muted group-hover:text-fg" />
+                </button>
+                <IconButton icon={RotateCcw} label={`Reset tài khoản #${a.account_number}`} onClick={() => setErasing({ client: c, account: a })} />
+              </div>
             ))
           )}
         </div>
@@ -238,6 +245,24 @@ export const UserPicker: React.FC<Props> = (p) => {
         </div>
         {!(p.offline && p.clients === null) && grid}
       </div>
+      {erasing?.account && (
+        <ConfirmErase
+          title={`Reset tài khoản #${erasing.account.account_number}?`}
+          body={`Lệnh đang mở, lịch sử lệnh và bot của tài khoản sẽ mất, số dư về như lúc mới mở. Bên Zentrix, các lệnh này và phần hoa hồng F0, F1, F2 nhận từ chúng cũng bị xoá. Không khôi phục được.`}
+          action="Reset tài khoản"
+          onConfirm={() => p.onResetAccount(erasing.account!)}
+          onClose={() => setErasing(null)}
+        />
+      )}
+      {erasing && !erasing.account && (
+        <ConfirmErase
+          title={`Xoá ${erasing.client.name}?`}
+          body={`Khách, mọi tài khoản, lệnh và phiên đăng nhập sẽ mất. Bên Zentrix, hồ sơ, ví, các lệnh này và phần hoa hồng F0, F1, F2 nhận từ chúng cũng bị xoá. Không khôi phục được.`}
+          action="Xoá khách"
+          onConfirm={() => p.onDeleteClient(erasing.client)}
+          onClose={() => setErasing(null)}
+        />
+      )}
     </div>
   );
 };

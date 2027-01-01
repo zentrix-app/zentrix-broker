@@ -151,6 +151,14 @@ export const App: React.FC = () => {
             sent([(await api.createAccount({ client_id: c.client_id, push: true })).webhook]);
             await state.reload();
           }}
+          onDeleteClient={async (c) => {
+            await api.deleteClient(c.client_id);
+            await state.reload();
+          }}
+          onResetAccount={async (a) => {
+            await api.resetAccount(a.account_number);
+            await state.reload();
+          }}
           onRetry={state.reload}
         />
         {modal}

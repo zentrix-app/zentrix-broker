@@ -20,7 +20,7 @@ type Handlers struct {
 // SetupRoutes registers broker routes. Webhooks are authenticated per broker
 // with an HMAC signature (see webhook_auth.go); everything else is admin-only and
 // scoped to the admin's tenants by access (see AdminAccess).
-func SetupRoutes(e *echo.Echo, handler *BrokerHandler, appLogger logger.Logger, jwtManager *security.JWTManager, webhooks WebhookSources, access echo.MiddlewareFunc) {
+func SetupRoutes(e *echo.Echo, handler *BrokerHandler, purge *PurgeHandler, appLogger logger.Logger, jwtManager *security.JWTManager, webhooks WebhookSources, access echo.MiddlewareFunc) {
 	e.GET("/swagger/*", echoSwagger.EchoWrapHandler(echoSwagger.InstanceName("broker")))
 	e.GET("/swagger/broker", func(c echo.Context) error {
 		return c.Redirect(http.StatusMovedPermanently, "/swagger/broker/index.html")
@@ -36,6 +36,8 @@ func SetupRoutes(e *echo.Echo, handler *BrokerHandler, appLogger logger.Logger, 
 	brokers.GET("", handler.ListBrokers)
 	brokers.GET("/", handler.ListBrokers)
 	brokers.POST("/webhooks/:broker", handler.WebhookIngest, VerifyWebhookSignature(webhooks, time.Now))
+
+	brokers.POST("/webhooks/:broker/purge", purge.Purge, VerifyWebhookSignature(webhooks, time.Now))
 
 	// Uploaded content becomes member balances, so only a super admin may supply it; a pull reads the configured source.
 	brokers.POST("/reports/csv", handler.UploadCSVReport, admin, access, adminaccess.RequireSuperAdmin())

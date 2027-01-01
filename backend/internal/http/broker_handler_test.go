@@ -58,7 +58,7 @@ func setupTestApp(t *testing.T) *echo.Echo {
 			return next(c)
 		}
 	}
-	SetupRoutes(e, handler, log, testKeys.Verifier, brokers, superAdmin)
+	SetupRoutes(e, handler, NewPurgeHandler(nil, nil, log), log, testKeys.Verifier, brokers, superAdmin)
 	return e
 }
 
@@ -338,7 +338,7 @@ func TestUploadsRequireSuperAdminBeforeReadingTheBody(t *testing.T) {
 			}
 		}
 		// A handler without a processor panics if the guard lets the request through.
-		SetupRoutes(e, NewBrokerHandler(nil, nil, nil, brokers, nil, log), log, keys.Verifier, brokers, load)
+		SetupRoutes(e, NewBrokerHandler(nil, nil, nil, brokers, nil, log), NewPurgeHandler(nil, nil, log), log, keys.Verifier, brokers, load)
 		for _, path := range []string{"/api/v1/brokers/exness/statements", "/api/v1/brokers/reports/csv"} {
 			req := httptest.NewRequest(http.MethodPost, path, unreadBody{t})
 			req.Header.Set("Authorization", "Bearer "+keys.AdminToken(t))
