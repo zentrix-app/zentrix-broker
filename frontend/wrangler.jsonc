@@ -29,5 +29,19 @@
       "/jwks",
       "/.well-known/*"
     ]
+  },
+  "env": {
+    "staging": {
+      "name": "zentrix-broker-staging",
+      "routes": [
+        {
+          "pattern": "staging-broker.zentrix.cash",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "SIM_BACKEND_URL": "https://staging-broker-origin.zentrix.cash"
+      }
+    }
   }
 }

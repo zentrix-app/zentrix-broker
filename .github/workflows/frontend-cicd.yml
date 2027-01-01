@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - main
+      - dev
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-cicd.yml"
   pull_request:
     branches:
       - main
+      - dev
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-cicd.yml"
@@ -66,8 +68,11 @@ jobs:
   deploy:
     name: Deploy Frontend to Cloudflare Workers
     needs: ci
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
+    env:
+      # Empty is the top level of wrangler.jsonc: production
+      WRANGLER_ENV: ${{ github.ref == 'refs/heads/dev' && 'staging' || '' }}
 
     steps:
       - name: Checkout repository
@@ -107,11 +112,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler deploy
+        run: bunx wrangler deploy --env="$WRANGLER_ENV"
 
       - name: Verify Cloudflare deployment
         working-directory: frontend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: bunx wrangler deployments list | tail -n 12
+        run: bunx wrangler deployments list --env="$WRANGLER_ENV" | tail -n 12
