@@ -145,6 +145,7 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
 |---|---|
 | `DATA_ENCRYPTION_KEY` | Base64 32-byte key, **the same value as auth-svc**. Missing: brokers whose database row holds secrets are disabled, while tenant status and `enabled` still apply. Malformed: the service refuses to start |
 | `STAG_DATA_ENCRYPTION_KEY` | Staging value, mapped to `DATA_ENCRYPTION_KEY` for `broker-svc-staging` by `docker-compose.vps.yml` |
+| `AUTH_JWT_PUBLIC_KEY_FILE` | Public key of auth-svc, checks admin tokens. `docker-compose.vps.yml` mounts it from `/opt/zentrix-backend-go/<production or staging>/.keys`, so each service trusts only its own environment. After a key change, recreate both `broker-svc` containers |
 | `BROKER_CONNECTIONS_REFRESH` | How often the table is re-read, `1s` to `10m` (default `30s`) |
 | `APP_ENV` | Only an explicit `local` or `development` lets statement URLs from the database use `http` and loopback. `docker-compose.vps.yml` pins `production` and `staging` |
 
