@@ -40,6 +40,10 @@ services:
     command: ["/app/broker-svc"]
     network_mode: host
     restart: unless-stopped
+    # It pulls yesterday's statement right after the start.
+    depends_on:
+      broker-sim:
+        condition: service_healthy
     env_file:
       - path: .env
     environment:
