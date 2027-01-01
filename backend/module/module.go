@@ -31,6 +31,7 @@ type Module struct {
 	poolOwned    bool
 	jwtManager   *security.JWTManager
 	handler      *http.BrokerHandler
+	purge        *http.PurgeHandler
 	puller       *service.StatementPuller
 	outboxWorker *database.OutboxWorker
 	brokers      *registry.Registry
@@ -168,6 +169,7 @@ func New(opts ...Option) (*Module, error) {
 		poolOwned:    poolOwned,
 		jwtManager:   jwtManager,
 		handler:      http.NewBrokerHandler(processor, puller, submissions, brokers, http.NewAuditor(pool), appLogger),
+		purge:        http.NewPurgeHandler(repository.NewPurgeRepository(pool), cfg.TestCodes, appLogger),
 		puller:       puller,
 		outboxWorker: outboxWorker,
 		brokers:      brokers,
@@ -186,7 +188,7 @@ func (m *Module) ServerConfig() app.Config {
 }
 
 func (m *Module) Mount(e *echo.Echo) {
-	http.SetupRoutes(e, m.handler, m.log, m.jwtManager, m.brokers, http.AdminAccess(m.pool, m.log))
+	http.SetupRoutes(e, m.handler, m.purge, m.log, m.jwtManager, m.brokers, http.AdminAccess(m.pool, m.log))
 }
 
 // Start refreshes the broker connections and pulls yesterday's statement of every source, once a day.

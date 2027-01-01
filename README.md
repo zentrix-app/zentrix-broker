@@ -133,6 +133,12 @@ Webhook delivery of the simulator:
 
 ### Broker connections (broker-svc)
 
+Deleting test data from `/ops` (also `DELETE /sim/clients/{id}` and `POST /sim/accounts/{number}/reset`):
+- Deleting a client removes its accounts, trades and sessions, and in Zentrix its profile, wallet, trades and every commission paid on them. A reset keeps the client and the account number, drops its trades and positions, and restores the opening balance.
+- The simulator first calls `POST /api/v1/brokers/webhooks/:broker/purge`, signed like a webhook. If Zentrix refuses or is down, nothing is deleted on either side.
+- Only brokers in `BROKER_TEST_CODES` can purge. It is empty by default; `docker-compose.vps.yml` and `broker-sim setup` set it to `sim`. Never add a real broker.
+- Refused with a code: `HAS_DOWNLINE`, `EARNED_FROM_OTHERS`, `ALREADY_RELEASED`, `HAS_WITHDRAWAL`, `HAS_PAYOUT`, `STILL_PROCESSING` (retry shortly).
+
 broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_STATEMENT_SOURCES`) plus those an admin adds in the UI, stored in the shared `broker_connections` table (monolith migration `000006`). Changes apply within `BROKER_CONNECTIONS_REFRESH`, without a restart.
 
 | Variable | Meaning |

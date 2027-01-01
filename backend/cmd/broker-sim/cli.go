@@ -91,6 +91,7 @@ func setup(args []string) error {
 		{key: "SIM_INSECURE_LOGIN", value: keep("SIM_INSECURE_LOGIN", fixed("false"))},
 		{comment: "# --- broker-svc ---"},
 		{key: "BROKER_WEBHOOK_SECRETS", value: "sim:" + simTenantID + ":" + secret},
+		{key: "BROKER_TEST_CODES", value: "sim"},
 		{key: "BROKER_STATEMENT_SOURCES", value: "sim|" + simTenantID + "|http://localhost:9100/statements|" + token},
 		{comment: "# --- auth-svc ---"},
 		{key: "AUTH_SSO_REDIRECT_URIS", value: "http://localhost:3000/auth/sso/callback"},

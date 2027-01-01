@@ -32,6 +32,8 @@ type Config struct {
 	Tenants map[string]uuid.UUID `yaml:"-"`
 	// DataEncryptionKey opens the secrets in broker_connections. Only from env DATA_ENCRYPTION_KEY.
 	DataEncryptionKey string `yaml:"-"`
+	// TestCodes are the brokers that may delete their clients and trades from Zentrix. Only from env BROKER_TEST_CODES.
+	TestCodes []string `yaml:"-"`
 	// ConnectionRefresh is how often broker_connections is re-read.
 	ConnectionRefresh time.Duration `yaml:"-"`
 	// Local relaxes the statement URL rules; it needs an explicit APP_ENV because the shipped YAML says development.
@@ -131,6 +133,8 @@ func LoadConfig() *Config {
 	if config.Database.ConnMaxLifetimeMinutes <= 0 {
 		config.Database.ConnMaxLifetimeMinutes = 60
 	}
+
+	config.TestCodes = splitNonEmpty(strings.ToLower(os.Getenv("BROKER_TEST_CODES")))
 
 	webhookEnv := os.Getenv("BROKER_WEBHOOK_SECRETS")
 	if webhookEnv == "" {
