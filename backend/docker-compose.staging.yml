@@ -16,7 +16,7 @@ services:
       SIM_ADMIN_TOKEN: ${SIM_ADMIN_TOKEN:?set SIM_ADMIN_TOKEN, at least 32 characters}
       SIM_INSECURE_LOGIN: "false"
       DATA_ENCRYPTION_KEY: ""
-      # Off: the only vault is shared with production, and vault-watchdog pauses it for a payout it finds in no ledger.
+      # Off: payout-svc is the only payer of the staging vault, so nothing else uses the nonces of its relayer.
       SIM_PAYOUT_RPC_URL: ""
       SIM_PAYOUT_VAULT: ""
       SIM_PAYOUT_PRIVATE_KEY: ""
@@ -28,6 +28,31 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Pauses the staging vault when an on-chain payout is not in the staging ledger or volume spikes.
+  vault-watchdog:
+    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:?set IMAGE_TAG}
+    container_name: zentrix-vault-watchdog-staging
+    command: ["/app/vault-watchdog"]
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - path: .env
+    environment:
+      DATA_ENCRYPTION_KEY: ""
+      WATCHDOG_STATE_FILE: /app/data/.watchdog-state.json
+      WATCHDOG_RPC_URL: ${WATCHDOG_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
+      WATCHDOG_VAULT: ${WATCHDOG_VAULT:?set WATCHDOG_VAULT to the staging vault}
+      WATCHDOG_LEDGER_URLS: http://127.0.0.1:8001/api/v1/payouts/service/ledger
+      # PAYOUT_LEDGER_TOKEN of the staging backend
+      WATCHDOG_LEDGER_TOKENS: ${WATCHDOG_LEDGER_TOKENS:?set WATCHDOG_LEDGER_TOKENS}
+    volumes:
+      - ./data:/app/data
     logging:
       driver: json-file
       options:

@@ -128,7 +128,8 @@ func (b *Broker) memberOpensAccount(w http.ResponseWriter, r *http.Request) {
 		writeTradingError(w, err)
 		return
 	}
-	go b.push(withSource(context.Background(), "account"), []brokerv1.WebhookEvent{b.event(brokerv1.EventAccountUpsert, acc)})
+	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventAccountUpsert, acc)}
+	b.background.Go(func() { b.push(withSource(context.Background(), "account"), events) })
 	writeJSON(w, http.StatusOK, map[string]any{"account": acc})
 }
 

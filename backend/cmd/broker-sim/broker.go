@@ -35,6 +35,7 @@ type Broker struct {
 	market         *Market
 	log            *deliveryLog
 	sending        sync.Mutex      // one webhook at a time, so events arrive in the order they are sent
+	background     sync.WaitGroup  // webhooks still going out after their request was answered
 	vault          *vaultClient    // nil unless SIM_PAYOUT_* is set
 	adminToken     string          // opens /sim/*; empty closes it
 	openControls   bool            // local machine only: /sim/* needs no token

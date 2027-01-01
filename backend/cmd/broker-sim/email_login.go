@@ -325,7 +325,7 @@ func (p *IdP) finishSignUp(w http.ResponseWriter, page signInPage, id, rawName s
 		return "", false
 	}
 	if isNew && p.onRegistered != nil {
-		go p.onRegistered(c, acc)
+		p.onRegistered(c, acc)
 	}
 	return p.enter(w, c.ClientID)
 }

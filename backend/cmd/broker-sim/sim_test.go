@@ -88,6 +88,7 @@ func newHarness(t *testing.T) *harness {
 	idp.onRegistered = h.broker.announce
 	h.broker.Register(mux)
 	h.broker.RegisterMember(mux, idp)
+	t.Cleanup(h.broker.background.Wait) // they save the state file, so before its folder is removed
 	return h
 }
 
