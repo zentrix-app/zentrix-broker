@@ -1,0 +1,79 @@
+# Staging stack of /opt/zentrix-broker/staging. It shares nothing with docker-compose.vps.yml: own simulator, secrets and image tag.
+name: zentrix-broker-staging
+
+services:
+  broker-sim:
+    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:?set IMAGE_TAG}
+    container_name: zentrix-broker-sim-staging
+    command: ["/app/broker-sim"]
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - path: .env
+    environment:
+      SIM_ADDR: 127.0.0.1:9200
+      SIM_STATE_FILE: /app/data/.sim-state.json
+      SIM_ADMIN_TOKEN: ${SIM_ADMIN_TOKEN:?set SIM_ADMIN_TOKEN, at least 32 characters}
+      SIM_INSECURE_LOGIN: "false"
+      DATA_ENCRYPTION_KEY: ""
+      # Off: the only vault is shared with production, and vault-watchdog pauses it for a payout it finds in no ledger.
+      SIM_PAYOUT_RPC_URL: ""
+      SIM_PAYOUT_VAULT: ""
+      SIM_PAYOUT_PRIVATE_KEY: ""
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9200/.well-known/openid-configuration"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  broker-svc:
+    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:?set IMAGE_TAG}
+    container_name: zentrix-broker-svc-staging
+    command: ["/app/broker-svc"]
+    network_mode: host
+    restart: unless-stopped
+    # It pulls yesterday's statement right after the start.
+    depends_on:
+      broker-sim:
+        condition: service_healthy
+    env_file:
+      - path: .env
+    environment:
+      APP_ENV: staging
+      AUTH_JWT_PUBLIC_KEY_FILE: /app/.keys/jwt_public.pem
+      PORT: 8085
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5434
+      DB_NAME: zentrix_staging
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      # Same value as the staging auth-svc; never the production key.
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?set DATA_ENCRYPTION_KEY}
+      # Only these brokers may delete clients and trades from Zentrix; never a real broker.
+      BROKER_TEST_CODES: ${BROKER_TEST_CODES:-sim}
+    volumes:
+      - ./configs:/app/configs:ro
+      - type: bind
+        source: /opt/zentrix-backend-go/staging/.keys/jwt_public.pem
+        target: /app/.keys/jwt_public.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8085/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

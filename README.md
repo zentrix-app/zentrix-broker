@@ -3,7 +3,7 @@
 Zentrix Broker Ingestion Service & Partner Simulator for the Zentrix Ecosystem.
 
 - **Repository**: https://github.com/zentrix-app/zentrix-broker
-- **Live Frontend**: https://broker.zentrix.cash
+- **Live Frontend**: https://broker.zentrix.cash (staging: https://staging-broker.zentrix.cash)
 
 ---
 
@@ -21,7 +21,7 @@ flowchart TB
     BrokerSvc -->|"Admin/JWT Ingest"| GoBE["zentrix-backend-go\n/api/v1/wallet/trades/*"]
 ```
 
-*(Note: `frontend/worker.ts` forwards API/OIDC prefixes to `SIM_BACKEND_URL` — defaulting to `https://broker-origin.zentrix.cash` — and attaches `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers when configured.)*
+*(Note: `frontend/worker.ts` forwards API/OIDC prefixes to `SIM_BACKEND_URL` (set per environment in `wrangler.jsonc`) and attaches `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers when configured.)*
 
 ### 2. Broker Data Contract v1 Flows
 
@@ -136,7 +136,7 @@ Webhook delivery of the simulator:
 Deleting test data from `/ops` (also `DELETE /sim/clients/{id}` and `POST /sim/accounts/{number}/reset`):
 - Deleting a client removes its accounts, trades and sessions, and in Zentrix its profile, wallet, trades and every commission paid on them. A reset keeps the client and the account number, drops its trades and positions, and restores the opening balance.
 - The simulator first calls `POST /api/v1/brokers/webhooks/:broker/purge`, signed like a webhook. If Zentrix refuses or is down, nothing is deleted on either side.
-- Only brokers in `BROKER_TEST_CODES` can purge. It is empty by default; `docker-compose.vps.yml` and `broker-sim setup` set it to `sim`. Never add a real broker.
+- Only brokers in `BROKER_TEST_CODES` can purge. It is empty by default; the compose files and `broker-sim setup` set it to `sim`. Never add a real broker.
 - Refused with a code: `HAS_DOWNLINE`, `EARNED_FROM_OTHERS`, `ALREADY_RELEASED`, `HAS_WITHDRAWAL`, `HAS_PAYOUT`, `STILL_PROCESSING` (retry shortly).
 
 broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_STATEMENT_SOURCES`) plus those an admin adds in the UI, stored in the shared `broker_connections` table (monolith migration `000006`). Changes apply within `BROKER_CONNECTIONS_REFRESH`, without a restart.
@@ -144,9 +144,9 @@ broker-svc serves the brokers listed in env (`BROKER_WEBHOOK_SECRETS`, `BROKER_S
 | Variable | Meaning |
 |---|---|
 | `DATA_ENCRYPTION_KEY` | Base64 32-byte key, **the same value as auth-svc**. Missing: brokers whose database row holds secrets are disabled, while tenant status and `enabled` still apply. Malformed: the service refuses to start |
-| `STAG_DATA_ENCRYPTION_KEY` | Staging value, mapped to `DATA_ENCRYPTION_KEY` for `broker-svc-staging` by `docker-compose.vps.yml` |
+| `AUTH_JWT_PUBLIC_KEY_FILE` | Public key of auth-svc, checks admin tokens. Both compose files mount it from `/opt/zentrix-backend-go/<production or staging>/.keys`, so each service trusts only its own environment. After a key change, recreate `broker-svc` |
 | `BROKER_CONNECTIONS_REFRESH` | How often the table is re-read, `1s` to `10m` (default `30s`) |
-| `APP_ENV` | Only an explicit `local` or `development` lets statement URLs from the database use `http` and loopback. `docker-compose.vps.yml` pins `production` and `staging` |
+| `APP_ENV` | Only an explicit `local` or `development` lets statement URLs from the database use `http` and loopback. The compose files pin `production` and `staging` |
 
 - **The whole database row wins over env** for the same tenant code or tenant id; missing fields are not filled from env. If an env broker gets a row without a webhook secret, its webhooks are refused until a secret is generated in the UI.
 - **Stopped brokers:** `enabled = false`, or a tenant that is not `ACTIVE`, refuses webhooks (`401`) and pulls (`409` for a manual pull) even when env lists the broker. Admin statement and CSV uploads still work. This works without `DATA_ENCRYPTION_KEY`.
@@ -189,7 +189,7 @@ BROKER_PG_TEST_DSN=postgres://... BROKER_PG_OLD_TEST_DSN=postgres://... \
 
 ### Rebate Payout on BSC Testnet (Local & Staging Testnet Only)
 
-The operator console can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the staging VPS `.env` by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
+The operator console can pay a client's unpaid rebate (trades minus clawbacks, in USD) to the client's BSC wallet through the testnet `ZentrixRebateVault`. The user receives the amount minus the vault's `0.2 USDT` fee. The feature is off unless all three required variables are set in `backend/.sim.env` (local) or GitHub Actions secrets synced to the production `.env` on the VPS by `.github/workflows/backend-cicd.yml`. **Use BSC testnet keys only** — `broker-sim` refuses BSC mainnet (`chainId == 56`) at startup. Never configure mainnet keys here.
 
 | Variable | Meaning |
 |---|---|
@@ -260,6 +260,16 @@ make docker-build
 
 - `.github/workflows/backend-cicd.yml`: Backend build, test, and deployment pipeline.
 - `.github/workflows/frontend-cicd.yml`: Frontend build and Cloudflare Workers deployment pipeline.
+
+| Branch | Environment | Site | VPS folder | Compose file | broker-sim / broker-svc |
+|---|---|---|---|---|---|
+| `dev` | staging | `staging-broker.zentrix.cash` | `/opt/zentrix-broker/staging` | `docker-compose.staging.yml` | `:9200` / `:8085` |
+| `main` | production | `broker.zentrix.cash` | `/opt/zentrix-broker/backend` | `docker-compose.vps.yml` | `:9100` / `:8084` |
+
+- Work goes to `dev` first, then a PR `dev` → `main`.
+- **Migration gate:** the deploy stops before changing anything when the database is older than `backend/REQUIRED_MIGRATION`. Raise that number when the code needs a newer migration of `zentrix-backend-go`, and deploy the backend first.
+- **Secrets:** GitHub secrets only go to the production `.env`. The staging `.env` lives on the VPS with its own values.
+- **Payouts of the simulator** are off on staging: the only vault is shared with production.
 
 ---
 

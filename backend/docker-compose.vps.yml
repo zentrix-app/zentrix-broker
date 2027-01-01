@@ -1,3 +1,4 @@
+# Production stack of /opt/zentrix-broker/backend. Staging is docker-compose.staging.yml.
 services:
   broker-sim:
     image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:-latest}
@@ -15,7 +16,6 @@ services:
       SIM_INSECURE_LOGIN: "false"
       # The simulator never needs the key that .env holds for broker-svc.
       DATA_ENCRYPTION_KEY: ""
-      STAG_DATA_ENCRYPTION_KEY: ""
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -43,7 +43,6 @@ services:
     environment:
       WATCHDOG_STATE_FILE: /app/data/.watchdog-state.json
       DATA_ENCRYPTION_KEY: ""
-      STAG_DATA_ENCRYPTION_KEY: ""
       # data-seed-prebsc refuses eth_getLogs; publicnode serves it.
       WATCHDOG_RPC_URL: ${WATCHDOG_RPC_URL:-https://bsc-testnet-rpc.publicnode.com}
       # Once payout-svc pays from this vault, add http://127.0.0.1:8000/api/v1/payouts/service/ledger here and its
@@ -73,6 +72,7 @@ services:
     environment:
       # Fixed here so a stray value in .env cannot relax the statement URL rules.
       APP_ENV: production
+      AUTH_JWT_PUBLIC_KEY_FILE: /app/.keys/jwt_public.pem
       PORT: ${BROKER_SVC_PORT:-8084}
       DB_PORT: ${DB_PORT:-5433}
       DB_NAME: ${DB_NAME:-zentrix}
@@ -83,48 +83,15 @@ services:
       BROKER_TEST_CODES: ${BROKER_TEST_CODES:-sim}
     volumes:
       - ./configs:/app/configs:ro
-      - ./keys:/app/.keys:ro
+      # Read from auth-svc of the same environment: a copy here can go stale or belong to the other environment.
+      - type: bind
+        source: /opt/zentrix-backend-go/production/.keys/jwt_public.pem
+        target: /app/.keys/jwt_public.pem
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT:-8084}/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  broker-svc-staging:
-    image: ghcr.io/zentrix-app/zentrix-broker:${IMAGE_TAG:-latest}
-    container_name: zentrix-broker-svc-staging
-    profiles: ["ingestion"]
-    command: ["/app/broker-svc"]
-    network_mode: host
-    restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      APP_ENV: staging
-      PORT: ${BROKER_SVC_STAGING_PORT:-8085}
-      DB_HOST: ${STAG_DB_HOST:-127.0.0.1}
-      DB_PORT: ${STAG_DB_PORT:-5434}
-      DB_NAME: ${STAG_DB_NAME:-zentrix_staging}
-      DB_USER: ${STAG_DB_USER:-admin}
-      DB_PASSWORD: ${STAG_DB_PASSWORD:-}
-      DB_SSLMODE: ${STAG_DB_SSLMODE:-disable}
-      # Same value as the staging auth-svc; never the production key.
-      DATA_ENCRYPTION_KEY: ${STAG_DATA_ENCRYPTION_KEY:-}
-      BROKER_CONNECTIONS_REFRESH: ${BROKER_CONNECTIONS_REFRESH:-30s}
-      # Only these brokers may delete clients and trades from Zentrix; never a real broker.
-      BROKER_TEST_CODES: ${BROKER_TEST_CODES:-sim}
-    volumes:
-      - ./configs:/app/configs:ro
-      - ./keys:/app/.keys:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT:-8085}/health"]
       interval: 15s
       timeout: 5s
       retries: 5

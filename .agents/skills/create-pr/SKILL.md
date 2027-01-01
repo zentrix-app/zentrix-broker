@@ -20,7 +20,7 @@ version: 1.0.0
 
 ## Steps
 
-1. Read the whole change: `git log origin/main..HEAD` and `git diff origin/main...HEAD`.
+1. Read the whole change: `git log origin/dev..HEAD` and `git diff origin/dev...HEAD`.
 2. Check for an open PR: `gh pr list --head "$(git branch --show-current)"`. If there is one, do steps 3 to 5, push, then update it with `gh api -X PATCH repos/{owner}/{repo}/pulls/NUMBER -F body=@/tmp/pr-body.md` (`gh pr edit` fails on older `gh` versions).
 3. Collect the evidence described below.
 4. Copy `.github/pull_request_template.md` to a temporary file and fill it in.
@@ -29,11 +29,11 @@ version: 1.0.0
 5. Check it, and fix what it reports:
 
    ```bash
-   git diff --name-only origin/main...HEAD > /tmp/pr-files.txt
+   git diff --name-only origin/dev...HEAD > /tmp/pr-files.txt
    python3 .github/scripts/check_pr_description.py --title "TITLE" --body-file /tmp/pr-body.md --files-from /tmp/pr-files.txt
    ```
 
-6. Push, then `gh pr create --base main --title "TITLE" --body-file /tmp/pr-body.md`.
+6. Push, then `gh pr create --base dev --title "TITLE" --body-file /tmp/pr-body.md`.
 7. Read the CI result with `gh pr checks` and report it with the PR link.
 
 ## What each section needs
@@ -50,7 +50,7 @@ version: 1.0.0
 
 ## This repository
 
-- **Base branch:** `main`
+- **Base branch:** `dev` (staging); `main` is production and only takes a PR from `dev`
 - **Risks to cover:** the data contract with `zentrix-backend-go` (`backend/docs/broker-data-contract.md`), statements, clawbacks and the vault.
 - **Checks:** `make test` and `make lint` in `backend/`; `bun run build` in `frontend/`.
 - Changes in `backend/` need test cases, changes in `frontend/` need screenshots, changes in both need both.
@@ -65,7 +65,7 @@ version: 1.0.0
 
 ### Screenshots (`frontend/`)
 
-1. Capture the same screen before and after the change, at the widths the change affects. For "before", run the base branch in a separate worktree: `git worktree add --detach /tmp/pr-before origin/main`.
+1. Capture the same screen before and after the change, at the widths the change affects. For "before", run the base branch in a separate worktree: `git worktree add --detach /tmp/pr-before origin/dev`.
 2. Run `broker-sim` locally for data. Never use a real broker account or token.
 3. Look at every image before uploading: right screen, right state, no real data.
 4. Upload them, then put the printed links in the "Trước" and "Sau" columns. Use `<img src="URL" alt="NAME" width="280">` for phone screenshots, so they stay readable side by side:

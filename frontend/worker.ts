@@ -2,12 +2,10 @@ interface Env {
   ASSETS: {
     fetch(request: Request): Promise<Response>;
   };
-  SIM_BACKEND_URL?: string;
+  SIM_BACKEND_URL: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
 }
-
-const DEFAULT_BACKEND_URL = 'https://broker-origin.zentrix.cash';
 
 const PROXY_PREFIXES = [
   '/sim/',
@@ -33,7 +31,7 @@ export default {
     const url = new URL(request.url);
 
     if (shouldProxy(url.pathname)) {
-      const backendBase = (env.SIM_BACKEND_URL || DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+      const backendBase = env.SIM_BACKEND_URL.replace(/\/+$/, '');
       const targetUrl = new URL(`${url.pathname}${url.search}`, backendBase);
 
       const headers = new Headers(request.headers);
