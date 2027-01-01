@@ -45,7 +45,6 @@ func cleanName(raw string) (string, error) {
 // announce tells Zentrix about a new customer in the background: signing in must not wait for it, and the daily statement
 // repeats every client and account.
 func (b *Broker) announce(c Client, acc *brokerv1.AccountUpsert) {
-	b.push(withSource(context.Background(), "signup"), []brokerv1.WebhookEvent{
-		b.event(brokerv1.EventClientUpsert, c.upsert()), b.event(brokerv1.EventAccountUpsert, acc),
-	})
+	events := []brokerv1.WebhookEvent{b.event(brokerv1.EventClientUpsert, c.upsert()), b.event(brokerv1.EventAccountUpsert, acc)}
+	b.background.Go(func() { b.push(withSource(context.Background(), "signup"), events) })
 }
