@@ -268,6 +268,7 @@ make docker-build
 
 - Work goes to `dev` first, then a PR `dev` → `main`.
 - **Migration gate:** the deploy stops before changing anything when the database is older than `backend/REQUIRED_MIGRATION`. Raise that number when the code needs a newer migration of `zentrix-backend-go`, and deploy the backend first.
+- **Staging first:** the production deploy of `backend/` stops when the same content never ran on staging. In an emergency run the workflow by hand on `main` with `skip_staging_check`.
 - **Secrets:** GitHub secrets only go to the production `.env`. The staging `.env` lives on the VPS with its own values.
 - **Vaults:** each environment has its own vault, relayer, pauser and `vault-watchdog`. On staging only payout-svc pays, so rebate payouts of the simulator are off there.
 
