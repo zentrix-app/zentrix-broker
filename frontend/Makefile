@@ -1,7 +1,5 @@
 .PHONY: all install dev build preview lint clean docker-build help
 
-PACKAGE_MANAGER ?= $(shell which bun 2>/dev/null || which pnpm 2>/dev/null || which npm 2>/dev/null)
-
 all: build
 
 help:
@@ -15,21 +13,21 @@ help:
 	@echo "  make clean         - Clean dist/ and tsbuildinfo"
 
 install:
-	@($(PACKAGE_MANAGER) install || bun install || npm install)
+	@bun install
 
 dev:
 	@echo "==> Starting Exness WebTrader UI dev server (:9101)..."
-	@($(PACKAGE_MANAGER) run dev || bun run dev || npm run dev)
+	@bun run dev
 
 build:
 	@echo "==> Building Exness WebTrader UI..."
-	@($(PACKAGE_MANAGER) run build || bun run build || npm run build)
+	@bun run build
 
 preview: build
-	@($(PACKAGE_MANAGER) run preview || bun run preview || npm run preview)
+	@bun run preview
 
 lint:
-	@($(PACKAGE_MANAGER) x tsc -b || bunx tsc -b || npx tsc -b)
+	@bunx tsc -b
 
 docker-build:
 	@echo "==> Building Docker image zentrix-broker-frontend:latest..."
